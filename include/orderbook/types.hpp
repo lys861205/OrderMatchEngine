@@ -35,7 +35,8 @@ enum class CancelReason : std::uint8_t {
     InvalidOrder = 3,
     ImmediateOrCancel = 4,
     FillOrKillNotFilled = 5,
-    PostOnlyWouldCross = 6
+    PostOnlyWouldCross = 6,
+    OrderReplaced = 7
 };
 
 struct OrderRequest {
@@ -46,6 +47,13 @@ struct OrderRequest {
     Price price{0};      // Ignored for Market orders (or 0)
     Quantity qty{0};
     TimeInForce tif{TimeInForce::GTC};
+};
+
+struct ModifyOrderRequest {
+    OrderId orderId{0};
+    AccountId accountId{0};
+    Price newPrice{0};
+    Quantity newQty{0};
 };
 
 struct TradeEvent {
@@ -73,6 +81,15 @@ struct OrderCancelledEvent {
     OrderId orderId{0};
     Quantity remainingQty{0};
     CancelReason reason{CancelReason::UserRequested};
+};
+
+struct OrderModifiedEvent {
+    SequenceId sequence{0};
+    OrderId orderId{0};
+    Price oldPrice{0};
+    Price newPrice{0};
+    Quantity oldQty{0};
+    Quantity newQty{0};
 };
 
 struct PriceLevelSnapshot {

@@ -20,10 +20,12 @@ concept OrderBookListener = requires(
     T& listener,
     const TradeEvent& trade,
     const OrderAcceptedEvent& accepted,
-    const OrderCancelledEvent& cancelled) {
+    const OrderCancelledEvent& cancelled,
+    const OrderModifiedEvent& modified) {
     { listener.onTrade(trade) };
     { listener.onOrderAccepted(accepted) };
     { listener.onOrderCancelled(cancelled) };
+    { listener.onOrderModified(modified) };
 };
 
 /**
@@ -33,15 +35,18 @@ struct BufferedEventListener {
     std::vector<TradeEvent> trades;
     std::vector<OrderAcceptedEvent> accepted;
     std::vector<OrderCancelledEvent> cancelled;
+    std::vector<OrderModifiedEvent> modified;
 
     void onTrade(const TradeEvent& e) { trades.push_back(e); }
     void onOrderAccepted(const OrderAcceptedEvent& e) { accepted.push_back(e); }
     void onOrderCancelled(const OrderCancelledEvent& e) { cancelled.push_back(e); }
+    void onOrderModified(const OrderModifiedEvent& e) { modified.push_back(e); }
 
     void clear() noexcept {
         trades.clear();
         accepted.clear();
         cancelled.clear();
+        modified.clear();
     }
 };
 
@@ -49,6 +54,7 @@ struct NoOpListener {
     void onTrade(const TradeEvent&) noexcept {}
     void onOrderAccepted(const OrderAcceptedEvent&) noexcept {}
     void onOrderCancelled(const OrderCancelledEvent&) noexcept {}
+    void onOrderModified(const OrderModifiedEvent&) noexcept {}
 };
 
 /**
@@ -172,6 +178,96 @@ public:
             .remainingQty = remainingQty,
             .reason = CancelReason::UserRequested
         });
+        return true;
+    }
+
+    template <OrderBookListener Listener>
+    bool modifyOrder(const ModifyOrderRequest& req, Listener& listener) {
+        auto it = orderMap_.find(req.orderId);
+        if (it == orderMap_.end()) [[unlikely]] {
+            return false;
+        }
+
+        Order* order = it->second;
+        if (req.accountId != order->accountId || req.newPrice == 0) [[unlikely]] {
+            return false;
+        }
+
+        if (req.newQty == 0) {
+            return cancelOrder(req.orderId, listener);
+        }
+
+        const Price oldPrice = order->price;
+        const Quantity oldQty = order->qty;
+
+        if (req.newPrice == oldPrice && req.newQty == oldQty) {
+            return true; // Idempotent no-op
+        }
+
+        // Branch A: Same price, quantity decreased -> O(1) in-place update, preserves queue position
+        if (req.newPrice == oldPrice && req.newQty < oldQty) {
+            const SequenceId seq = ++sequence_;
+            order->qty = req.newQty;
+            order->parentLimit->totalVolume -= (oldQty - req.newQty);
+            listener.onOrderModified(OrderModifiedEvent{
+                .sequence = seq,
+                .orderId = req.orderId,
+                .oldPrice = oldPrice,
+                .newPrice = req.newPrice,
+                .oldQty = oldQty,
+                .newQty = req.newQty
+            });
+            return true;
+        }
+
+        // Branch B: Same price, quantity increased -> O(1) move to tail of same Limit, loses queue position
+        if (req.newPrice == oldPrice && req.newQty > oldQty) {
+            const SequenceId seq = ++sequence_;
+            Limit* limit = order->parentLimit;
+            limit->moveToTail(order);
+            order->qty = req.newQty;
+            limit->totalVolume += (req.newQty - oldQty);
+            listener.onOrderModified(OrderModifiedEvent{
+                .sequence = seq,
+                .orderId = req.orderId,
+                .oldPrice = oldPrice,
+                .newPrice = req.newPrice,
+                .oldQty = oldQty,
+                .newQty = req.newQty
+            });
+            return true;
+        }
+
+        // Branch C: Price changed -> atomic cancel-old + submit-new (loses queue position, may match)
+        const SequenceId cancelSeq = ++sequence_;
+        const Side side = order->side;
+        const TimeInForce tif = order->tif;
+        Limit* oldLimit = order->parentLimit;
+
+        oldLimit->remove(order);
+        orderMap_.erase(it);
+        orderPool_.deallocate(order);
+        if (oldLimit->empty()) {
+            removeEmptyLimit(oldLimit);
+        }
+
+        listener.onOrderCancelled(OrderCancelledEvent{
+            .sequence = cancelSeq,
+            .orderId = req.orderId,
+            .remainingQty = oldQty,
+            .reason = CancelReason::OrderReplaced
+        });
+
+        submitOrder(OrderRequest{
+            .orderId = req.orderId,
+            .accountId = req.accountId,
+            .side = side,
+            .type = OrderType::Limit,
+            .price = req.newPrice,
+            .qty = req.newQty,
+            .tif = tif
+        }, listener);
+
         return true;
     }
 
@@ -336,6 +432,7 @@ private:
         order->sequence = seq;
         order->side = req.side;
         order->type = req.type;
+        order->tif = req.tif;
         order->prev = nullptr;
         order->next = nullptr;
         order->parentLimit = nullptr;

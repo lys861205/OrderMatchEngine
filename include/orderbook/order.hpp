@@ -23,6 +23,7 @@ struct alignas(64) Order {
     Limit* parentLimit{nullptr};
     Side side{Side::Buy};
     OrderType type{OrderType::Limit};
+    TimeInForce tif{TimeInForce::GTC};
 };
 
 /**
@@ -66,6 +67,26 @@ struct alignas(64) Limit {
         order->parentLimit = nullptr;
         totalVolume -= order->qty;
         --orderCount;
+    }
+
+    void moveToTail(Order* order) noexcept {
+        if (order == tailOrder || orderCount <= 1) {
+            return;
+        }
+        // Detach from current position
+        if (order->prev != nullptr) {
+            order->prev->next = order->next;
+        } else {
+            headOrder = order->next;
+        }
+        if (order->next != nullptr) {
+            order->next->prev = order->prev;
+        }
+        // Append at tail
+        order->prev = tailOrder;
+        order->next = nullptr;
+        tailOrder->next = order;
+        tailOrder = order;
     }
 
     [[nodiscard]] bool empty() const noexcept {

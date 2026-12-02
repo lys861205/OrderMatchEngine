@@ -339,6 +339,9 @@ static void testSpscRingBufferAndListener() {
                     ++consumedCancelled;
                     seq = ev.cancelled.sequence;
                     break;
+                case EventType::OrderModified:
+                    seq = ev.modified.sequence;
+                    break;
             }
             assert(seq >= lastSeq);
             lastSeq = seq;
@@ -367,6 +370,70 @@ static void testSpscRingBufferAndListener() {
     assert(book.activeOrderCount() == 0);
 }
 
+static void testModifyOrder() {
+    OrderBook book;
+    BufferedEventListener listener;
+
+    // 1. Branch A: Same price, qty decreased -> preserves queue position!
+    book.submitOrder({1, 10, Side::Sell, OrderType::Limit, 10000, 10}, listener);
+    book.submitOrder({2, 11, Side::Sell, OrderType::Limit, 10000, 10}, listener);
+    assert(book.modifyOrder({1, 10, 10000, 5}, listener));
+    assert(listener.modified.size() == 1);
+    assert(listener.modified[0].oldQty == 10 && listener.modified[0].newQty == 5);
+    assert(book.bestAskVolume() == 15);
+
+    // Match 8 -> #1 (head) must fill 5 first, then #2 fills 3
+    listener.clear();
+    book.submitOrder({3, 12, Side::Buy, OrderType::Limit, 10000, 8}, listener);
+    assert(listener.trades.size() == 2);
+    assert(listener.trades[0].makerOrderId == 1 && listener.trades[0].qty == 5);
+    assert(listener.trades[1].makerOrderId == 2 && listener.trades[1].qty == 3);
+    assert(book.bestAskVolume() == 7);
+
+    // 2. Branch B: Same price, qty increased -> moves to tail (loses queue position!)
+    // #2 currently has 7 left at 10000; add #4 (10) behind #2, then increase #2 to 15 -> #4 becomes head!
+    listener.clear();
+    book.submitOrder({4, 13, Side::Sell, OrderType::Limit, 10000, 10}, listener);
+    assert(book.modifyOrder({2, 11, 10000, 15}, listener));
+    assert(listener.modified.size() == 1);
+    assert(listener.modified[0].oldQty == 7 && listener.modified[0].newQty == 15);
+    assert(book.bestAskVolume() == 25);
+
+    // Match 12 -> #4 must fill 10 first, then #2 fills 2
+    listener.clear();
+    book.submitOrder({5, 14, Side::Buy, OrderType::Limit, 10000, 12}, listener);
+    assert(listener.trades.size() == 2);
+    assert(listener.trades[0].makerOrderId == 4 && listener.trades[0].qty == 10);
+    assert(listener.trades[1].makerOrderId == 2 && listener.trades[1].qty == 2);
+    assert(book.bestAskVolume() == 13);
+
+    // 3. Branch C: Price changed (no cross) -> old level cleaned, moved to new price
+    listener.clear();
+    assert(book.modifyOrder({2, 11, 10100, 13}, listener));
+    assert(book.bestAsk() == 10100);
+    assert(book.bestAskVolume() == 13);
+    assert(book.askLevelCount() == 1);
+
+    // 4. Branch C: Price changed (crosses opposite side) -> immediate match
+    listener.clear();
+    book.submitOrder({6, 15, Side::Buy, OrderType::Limit, 9900, 10}, listener);
+    // Modify buy #6 price from 9900 -> 10100 for qty 15 -> fills all 13 of ask #2, rests 2 @ 10100
+    assert(book.modifyOrder({6, 15, 10100, 15}, listener));
+    assert(listener.trades.size() == 1);
+    assert(listener.trades[0].makerOrderId == 2 && listener.trades[0].qty == 13);
+    assert(!book.bestAsk().has_value());
+    assert(book.bestBid() == 10100);
+    assert(book.bestBidVolume() == 2);
+
+    // 5. Edge cases: wrong accountId, invalid price=0, nonexistent order, newQty=0 cancels
+    assert(!book.modifyOrder({6, 999, 10100, 5}, listener)); // wrong account
+    assert(!book.modifyOrder({6, 15, 0, 5}, listener));     // price 0
+    assert(!book.modifyOrder({999, 15, 10100, 5}, listener)); // not found
+    assert(book.modifyOrder({6, 15, 10100, 0}, listener));  // qty=0 -> cancel
+    assert(!book.bestBid().has_value());
+    assert(book.activeOrderCount() == 0);
+}
+
 int main() {
     testLimitRestingAndL2Depth();
     testPriceTimePriority();
@@ -380,6 +447,7 @@ int main() {
     testFOK();
     testPostOnly();
     testSpscRingBufferAndListener();
+    testModifyOrder();
 
     std::cout << "All OrderBook unit tests passed!\n";
     return 0;
