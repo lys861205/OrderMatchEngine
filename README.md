@@ -1,6 +1,6 @@
 # OrderMatch
 
-基于经典文章 **《How to Build a Fast Limit Order Book》** 原则实现的 **C++20 高性能交易撮合引擎**。
+基于经典文章 **《How to Build a Fast Limit Order Book》** 原则实现的 **C++20 零第三方依赖高性能交易撮合引擎与路由网关**。
 
 ---
 
@@ -15,12 +15,16 @@
 - **零热路径堆内存分配**：
   - 自研分块预分配对象池 [`ObjectPool`](include/orderbook/object_pool.hpp)，确保 `Order` / `Limit` 节点分配回收 $O(1)$ 且指针稳定。
 - **CPU 缓存友好 & 定点数整数化**：
-  - `Order`、`Limit` 与 `OrderBookEvent` 均采用 `alignas(64)` 缓存行对齐；价格与数量统一使用 `uint64_t` 定点数（Tick / Lot），避免浮点精度问题。
-- **完整订单类型与生效时间（Time-In-Force）**：
+  - `Order`、`Limit`、`OrderBookEvent`、`ShardCommand` 与 `ShardEvent` 均采用 `alignas(64)` 缓存行对齐；价格与数量统一使用 `uint64_t` 定点数（Tick / Lot），避免浮点精度问题。
+- **完整订单类型、生效时间与三分支改单**：
   - **限价单（`Limit`）** & **市价单（`Market`）**（市价单绝不入簿，流动性耗尽时余量自动撤单）。
-  - **`GTC`**（Good-Till-Cancel）、**`IOC`**（Immediate-Or-Cancel）、**`FOK`**（Fill-Or-Kill）、**`PostOnly`**（只做 Maker，若交叉则直接撤单）。
-- **无锁事件输出（Lock-Free SPSC RingBuffer）**：
-  - 通过 C++20 `concept` [`OrderBookListener`](include/orderbook/order_book.hpp) 实现零虚函数开销的事件回调，内置 [`SpscRingBuffer`](include/orderbook/ring_buffer.hpp) 与 [`RingBufferListener`](include/orderbook/ring_buffer.hpp) 支持异步下游消费（清结算 / 行情 / WAL / Kafka 桥接）。
+  - **`GTC`**、**`IOC`**、**`FOK`**、**`PostOnly`**（只做 Maker，交叉则直接撤单）。
+  - **`modifyOrder`**：支持同价缩量（$O(1)$ 原地修改，**保留队列位置**）、同价增量（$O(1)$ 移至同档位队尾，失去原队位）与改价（原子撤旧重提）。
+- **无锁 SPSC RingBuffer & 多分片路由定序层**：
+  - [`RouterSequencer`](include/router/router_sequencer.hpp) 按 `Symbol` 路由到多个单线程 [`MatchingShard`](include/router/matching_shard.hpp)（支持热点币种独占分片与自动哈希分片），分配单调 `SequenceId`，并通过 [`SpscRingBuffer`](include/common/ring_buffer.hpp) 无锁投递与回收终态路由。
+- **零依赖原生 WebSocket 网关 & 测试控制台**：
+  - [`WsGateway`](include/router/ws_gateway.hpp) 基于 POSIX `poll()` + 内置 SHA-1/Base64 实现标准 RFC 6455 WebSocket 服务端，精准将成交与状态事件推送给对应的 Maker 和 Taker 客户端。
+  - 提供单账户浏览器测试页 [`web/index.html`](web/index.html)（支持多开标签页模拟对手盘撮合）。
 
 ---
 
@@ -30,18 +34,31 @@
 OrderMatch/
 ├── CMakeLists.txt
 ├── README.md
-├── include/orderbook/
-│   ├── types.hpp          # 定点数类型、订单请求、成交/撤单/L2 快照事件定义
-│   ├── object_pool.hpp    # 分块预分配对象池（O(1) 分配回收、指针稳定）
-│   ├── order.hpp          # 64 字节对齐 Order 节点与 Limit 价格档位（侵入式双向链表）
-│   ├── order_book.hpp     # OrderBook 核心撮合引擎与 OrderBookListener concept
-│   └── ring_buffer.hpp    # 无锁 SPSC RingBuffer 与 RingBufferListener
+├── include/
+│   ├── common/                  # 公共基础定义（撮合与路由共用）
+│   │   ├── types.hpp            # 定点数类型、订单/成交/改单/撤单结构体、SymbolId
+│   │   └── ring_buffer.hpp      # 无锁 SPSC RingBuffer 模板
+│   ├── orderbook/               # 撮合引擎核心模块
+│   │   ├── object_pool.hpp      # 分块预分配对象池（O(1) 分配回收、指针稳定）
+│   │   ├── order.hpp            # 64 字节对齐 Order 节点与 Limit 价格档位（侵入式双向链表）
+│   │   ├── order_book.hpp       # OrderBook 核心撮合引擎与 OrderBookListener concept
+│   │   ├── types.hpp            # 兼容转发至 common/types.hpp
+│   │   └── ring_buffer.hpp      # OrderBookEvent & RingBufferListener
+│   └── router/                  # 独立路由定序与 WebSocket 网关模块
+│       ├── json_codec.hpp       # 零依赖轻量 JSON 请求解析 & 事件序列化
+│       ├── matching_shard.hpp   # 单线程撮合分片（托管多 Symbol OrderBook）
+│       ├── router_sequencer.hpp # 按 Symbol 路由 + 单调 SequenceId 定序 + 终态路由清理
+│       └── ws_gateway.hpp       # 零依赖 POSIX + RFC 6455 WebSocket 服务端
 ├── src/
-│   └── main.cpp           # 演示程序（挂单、撮合、撤单、市价扫盘、L2 盘口输出）
+│   ├── main.cpp                 # OrderBook 本地演示程序
+│   └── gateway_main.cpp         # 路由定序 + WebSocket 网关服务端入口
 ├── tests/
-│   └── test_order_book.cpp # 单元测试与 10 万次随机压力测试、双线程 RingBuffer 测试
-└── bench/
-    └── bench_order_book.cpp # 100 万次混合操作吞吐量与延迟分位基准测试
+│   ├── test_order_book.cpp      # 核心撮合单元测试与 10 万次随机压力测试
+│   └── test_router_ws.cpp       # 多分片路由与双客户端 WebSocket 端到端集成测试
+├── bench/
+│   └── bench_order_book.cpp     # 100 万次混合操作吞吐量与延迟分位基准测试
+└── web/
+    └── index.html               # 单账户 WebSocket 前端测试控制台
 ```
 
 ---
@@ -59,52 +76,52 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-### 运行单元测试
+### 运行全部测试（核心单测 + WebSocket 端到端集成测试）
 
 ```bash
 ctest --test-dir build --output-on-failure
 ```
 
-### 运行演示程序
+### 启动 WebSocket 网关与测试页面
+
+1. 启动网关（默认监听 `ws://127.0.0.1:8080`）：
+   ```bash
+   ./build/ordermatch_gateway 8080
+   ```
+2. 用浏览器打开两个标签页访问 `web/index.html`（例如分别带 `?account=10` 和 `?account=20`），即可测试下单、改单、撤单与 Maker/Taker 实时成交通知。
+
+### 运行本地演示与性能基准测试
 
 ```bash
 ./build/orderbook_demo
-```
-
-### 运行性能基准测试
-
-```bash
 ./build/orderbook_bench
 ```
 
-基准测试输出示例（1,000,000 次随机限价/市价/撤单混合操作，AppleClang Release 模式）：
+基准测试参考（1,000,000 次随机限价/市价/撤单混合操作，AppleClang Release 模式）：
 - **吞吐量**：`3.32 M ops/sec`
 - **延迟分位**：`p50 = 153 ns` / `p95 = 478 ns` / `p99 = 759 ns`
 
 ---
 
-## 快速使用示例
+## WebSocket JSON 协议示例
 
-```cpp
-#include "orderbook/order_book.hpp"
-
-using namespace orderbook;
-
-int main() {
-    OrderBook book;
-    BufferedEventListener listener;
-
-    // 挂入限价卖单：orderId=1, accountId=100, 卖 20 份 @ 10100
-    book.submitOrder({1, 100, Side::Sell, OrderType::Limit, 10100, 20}, listener);
-
-    // 提交 Post-Only 买单（若会立即成交则自动拒绝）
-    book.submitOrder({2, 101, Side::Buy, OrderType::Limit, 10050, 10, TimeInForce::PostOnly}, listener);
-
-    // 提交市价买单扫盘
-    book.submitOrder({3, 102, Side::Buy, OrderType::Market, 0, 15}, listener);
-
-    // O(1) 撤单
-    book.cancelOrder(2, listener);
-    return 0;
-}
-```
+- **账户绑定**：
+  ```json
+  {"op":"auth","accountId":10}
+  ```
+- **下单**：
+  ```json
+  {"op":"submit","orderId":1001,"accountId":10,"symbol":"BTC-USDT","side":"sell","type":"limit","price":10000,"qty":10,"tif":"GTC"}
+  ```
+- **改单**：
+  ```json
+  {"op":"modify","orderId":1001,"accountId":10,"price":10000,"qty":5}
+  ```
+- **撤单**：
+  ```json
+  {"op":"cancel","orderId":1001,"accountId":10}
+  ```
+- **成交通知（分别推送给 Maker 与 Taker）**：
+  ```json
+  {"event":"trade","symbol":"BTC-USDT","sequence":2,"makerOrderId":1001,"takerOrderId":1002,"price":10000,"qty":4,"role":"maker"}
+  ```
