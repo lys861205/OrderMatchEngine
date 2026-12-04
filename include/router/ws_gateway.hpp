@@ -199,17 +199,18 @@ inline std::string extractHeaderCaseInsensitive(std::string_view headers, std::s
  * into RouterSequencer, and pushes execution/trade notifications back to the
  * involved Maker and Taker client WebSocket sessions.
  */
-class WsGateway {
+template <typename RouterT = RouterSequencer>
+class WsGatewayT {
 public:
-    explicit WsGateway(RouterSequencer& router)
+    explicit WsGatewayT(RouterT& router)
         : router_(router) {}
 
-    ~WsGateway() {
+    ~WsGatewayT() {
         stop();
     }
 
-    WsGateway(const WsGateway&) = delete;
-    WsGateway& operator=(const WsGateway&) = delete;
+    WsGatewayT(const WsGatewayT&) = delete;
+    WsGatewayT& operator=(const WsGatewayT&) = delete;
 
     [[nodiscard]] bool start(std::uint16_t port = 8080, const char* bindIp = "127.0.0.1") {
         if (running_.load(std::memory_order_acquire)) return false;
@@ -545,7 +546,7 @@ private:
         }
     }
 
-    RouterSequencer& router_;
+    RouterT& router_;
     int listenFd_{-1};
     std::uint16_t boundPort_{0};
     std::atomic<bool> running_{false};
@@ -553,5 +554,7 @@ private:
     std::unordered_map<int, ClientConn> clients_;
     std::unordered_map<AccountId, int> accountToFd_;
 };
+
+using WsGateway = WsGatewayT<RouterSequencer>;
 
 } // namespace orderbook::router

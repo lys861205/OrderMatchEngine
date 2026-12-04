@@ -9,6 +9,13 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# NuRaft (built from third_party/NuRaft with standalone Asio)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(DISABLE_SSL 1 CACHE BOOL "" FORCE)
+set(ASIO_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/asio/asio/include" CACHE PATH "" FORCE)
+add_subdirectory(third_party/NuRaft EXCLUDE_FROM_ALL)
+
 add_library(orderbook_core INTERFACE)
 target_include_directories(orderbook_core INTERFACE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -30,9 +37,18 @@ target_link_libraries(orderbook_bench PRIVATE orderbook_core)
 add_executable(ordermatch_gateway src/gateway_main.cpp)
 target_link_libraries(ordermatch_gateway PRIVATE orderbook_core)
 
+add_executable(ordermatch_raft_node src/raft_node_main.cpp)
+target_link_libraries(ordermatch_raft_node PRIVATE orderbook_core NuRaft::static_lib)
+target_compile_definitions(ordermatch_raft_node PRIVATE ASIO_STANDALONE)
+
 add_executable(router_ws_tests tests/test_router_ws.cpp)
 target_link_libraries(router_ws_tests PRIVATE orderbook_core)
+
+add_executable(nuraft_cluster_tests tests/test_nuraft_cluster.cpp)
+target_link_libraries(nuraft_cluster_tests PRIVATE orderbook_core NuRaft::static_lib)
+target_compile_definitions(nuraft_cluster_tests PRIVATE ASIO_STANDALONE)
 
 enable_testing()
 add_test(NAME OrderBookUnitTests COMMAND orderbook_tests)
 add_test(NAME RouterWebSocketTests COMMAND router_ws_tests)
+add_test(NAME NuRaftClusterTests COMMAND nuraft_cluster_tests)
