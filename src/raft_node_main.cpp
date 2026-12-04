@@ -41,6 +41,7 @@ void printUsage(const char* prog) {
               << "  --raft-port <int>    Raft RPC listen port (default: 19101)\n"
               << "  --ws-port <int>      WebSocket listen port (default: 8080)\n"
               << "  --bind <ip>          Bind IP address (default: 127.0.0.1)\n"
+              << "  --log-level <1..6>   NuRaft log level: 1=FATAL..6=TRACE (default: 3)\n"
               << "  --peers <list>       Comma-separated id@host:port list\n"
               << "                       e.g. 1@127.0.0.1:19101,2@127.0.0.1:19102,3@127.0.0.1:19103\n";
 }
@@ -52,6 +53,7 @@ int main(int argc, char* argv[]) {
     int nodeId = 1;
     int raftPort = 19101;
     std::uint16_t wsPort = 8080;
+    int logLevel = 3;
     std::string bindIp = "127.0.0.1";
     std::string peersRaw;
 
@@ -68,6 +70,8 @@ int main(int argc, char* argv[]) {
             wsPort = static_cast<std::uint16_t>(std::stoi(argv[++i]));
         } else if (arg == "--bind" && i + 1 < argc) {
             bindIp = argv[++i];
+        } else if (arg == "--log-level" && i + 1 < argc) {
+            logLevel = std::stoi(argv[++i]);
         } else if (arg == "--peers" && i + 1 < argc) {
             peersRaw = argv[++i];
         }
@@ -83,7 +87,7 @@ int main(int argc, char* argv[]) {
     std::signal(SIGTERM, handleSignal);
 
     orderbook::consensus::RaftMatchingNode raftNode;
-    if (!raftNode.start(nodeId, myEndpoint, raftPort, peers)) {
+    if (!raftNode.start(nodeId, myEndpoint, raftPort, peers, 50, 150, 300, logLevel)) {
         std::cerr << "Failed to start NuRaft node " << nodeId << " on " << myEndpoint << "\n";
         return 1;
     }
@@ -108,19 +112,22 @@ int main(int argc, char* argv[]) {
     }
 
     bool wasLeader = raftNode.isLeader();
+    int lastLeaderId = raftNode.leaderId();
     std::cout << "[Node " << nodeId << "] Initialized! Role="
               << (wasLeader ? "LEADER" : "FOLLOWER")
-              << " (leaderId=" << raftNode.leaderId() << ")"
+              << " (leaderId=" << lastLeaderId << ")"
               << " | ws://" << bindIp << ":" << gateway.port() << "\n";
 
     while (!gStop.load(std::memory_order_acquire)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const bool nowLeader = raftNode.isLeader();
-        if (nowLeader != wasLeader) {
+        const int nowLeaderId = raftNode.leaderId();
+        if (nowLeader != wasLeader || nowLeaderId != lastLeaderId) {
             wasLeader = nowLeader;
-            std::cout << "[Node " << nodeId << "] Role changed -> "
+            lastLeaderId = nowLeaderId;
+            std::cout << "[Node " << nodeId << "] Role="
                       << (nowLeader ? "LEADER" : "FOLLOWER")
-                      << " (leaderId=" << raftNode.leaderId() << ")\n";
+                      << " (leaderId=" << nowLeaderId << ")\n";
         }
     }
 

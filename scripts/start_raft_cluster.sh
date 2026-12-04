@@ -71,12 +71,26 @@ for ((i = 1; i <= NUM_NODES; i++)); do
   echo "  Node ${i}: pid=${pid} | ws://${BIND_IP}:${ws_port} | raft=${BIND_IP}:${raft_port} | log=${log_file}"
 done
 
-sleep 1.5
+# Wait up to 5s for all nodes to initialize and stabilize
+for ((attempt = 0; attempt < 25; attempt++)); do
+  ready=0
+  for ((i = 1; i <= NUM_NODES; i++)); do
+    if grep -q "Initialized!" "${LOG_DIR}/raft_node_${i}.log" 2>/dev/null; then
+      ready=$((ready + 1))
+    fi
+  done
+  if [[ "${ready}" -eq "${NUM_NODES}" ]]; then
+    break
+  fi
+  sleep 0.2
+done
+sleep 0.5
+
 echo ""
 echo "=== Cluster Status ==="
 for ((i = 1; i <= NUM_NODES; i++)); do
   log_file="${LOG_DIR}/raft_node_${i}.log"
-  role_line="$(grep -E "Initialized!|Role changed" "${log_file}" | tail -n 1 || true)"
+  role_line="$(grep -E "Initialized!|Role=" "${log_file}" | tail -n 1 || true)"
   echo "  Node ${i}: ${role_line:-initializing...}"
 done
 

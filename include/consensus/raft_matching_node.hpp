@@ -6,11 +6,45 @@
 
 #include <chrono>
 #include <cstdint>
+#include <iostream>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace orderbook::consensus {
+
+/**
+ * @brief Lightweight thread-safe NuRaft logger writing to stderr.
+ *        Levels: 1=FATAL, 2=ERR, 3=WARN, 4=INFO, 5=DEBUG, 6=TRACE.
+ */
+class ConsoleRaftLogger : public nuraft::logger {
+public:
+    explicit ConsoleRaftLogger(int nodeId, int level = 3) noexcept
+        : nodeId_(nodeId), level_(level) {}
+
+    void set_level(int l) override { level_ = l; }
+    int get_level() override { return level_; }
+
+    void put_details(int level,
+                     const char* source_file,
+                     const char* func_name,
+                     std::size_t line_number,
+                     const std::string& log_line) override {
+        if (level > level_) return;
+        static constexpr const char* kLevels[] = {"NONE", "FATAL", "ERR", "WARN", "INFO", "DBG", "TRC"};
+        const char* tag = (level >= 0 && level <= 6) ? kLevels[level] : "LOG";
+        std::lock_guard<std::mutex> lock(mu_);
+        std::cerr << "[NuRaft Node " << nodeId_ << "][" << tag << "] "
+                  << source_file << ":" << line_number << " (" << func_name << "): "
+                  << log_line << "\n";
+    }
+
+private:
+    int nodeId_;
+    int level_;
+    std::mutex mu_;
+};
 
 /**
  * @brief High-level wrapper around a NuRaft consensus node hosting an OrderBookStateMachine.
@@ -29,8 +63,10 @@ public:
                const std::vector<PeerEndpoint>& clusterPeers,
                int heartBeatIntervalMs = 50,
                int electionTimeoutLowerMs = 150,
-               int electionTimeoutUpperMs = 300) {
+               int electionTimeoutUpperMs = 300,
+               int logLevel = 3) {
         serverId_ = serverId;
+        logger_ = nuraft::cs_new<ConsoleRaftLogger>(serverId, logLevel);
         stateMachine_ = nuraft::cs_new<OrderBookStateMachine>();
         stateMgr_ = nuraft::cs_new<OrderMatchStateMgr>(serverId, myEndpoint, clusterPeers);
 
@@ -59,7 +95,7 @@ public:
         server_ = launcher_.init(
             stateMachine_,
             stateMgr_,
-            nullptr, // silent logger; attach custom logger in prod
+            logger_,
             listenPort,
             asioOpt,
             params,
@@ -135,6 +171,7 @@ public:
 
 private:
     int serverId_{0};
+    nuraft::ptr<ConsoleRaftLogger> logger_;
     nuraft::raft_launcher launcher_;
     nuraft::ptr<OrderBookStateMachine> stateMachine_;
     nuraft::ptr<OrderMatchStateMgr> stateMgr_;
