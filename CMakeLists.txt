@@ -27,5 +27,12 @@ target_link_libraries(orderbook_tests PRIVATE orderbook_core)
 add_executable(orderbook_bench bench/bench_order_book.cpp)
 target_link_libraries(orderbook_bench PRIVATE orderbook_core)
 
+add_executable(ordermatch_gateway src/gateway_main.cpp)
+target_link_libraries(ordermatch_gateway PRIVATE orderbook_core)
+
+add_executable(router_ws_tests tests/test_router_ws.cpp)
+target_link_libraries(router_ws_tests PRIVATE orderbook_core)
+
 enable_testing()
 add_test(NAME OrderBookUnitTests COMMAND orderbook_tests)
+add_test(NAME RouterWebSocketTests COMMAND router_ws_tests)

@@ -336,6 +336,10 @@ private:
                 Order* maker = askLevel->headOrder;
                 const Quantity tradeQty = std::min(remaining, maker->qty);
 
+                remaining -= tradeQty;
+                maker->qty -= tradeQty;
+                askLevel->totalVolume -= tradeQty;
+
                 listener.onTrade(TradeEvent{
                     .sequence = seq,
                     .makerOrderId = maker->orderId,
@@ -344,12 +348,10 @@ private:
                     .takerAccountId = req.accountId,
                     .takerSide = Side::Buy,
                     .price = maker->price,
-                    .qty = tradeQty
+                    .qty = tradeQty,
+                    .makerRemainingQty = maker->qty,
+                    .takerRemainingQty = remaining
                 });
-
-                remaining -= tradeQty;
-                maker->qty -= tradeQty;
-                askLevel->totalVolume -= tradeQty;
 
                 if (maker->qty == 0) {
                     // Unlink head order in O(1)
@@ -387,6 +389,10 @@ private:
                 Order* maker = bidLevel->headOrder;
                 const Quantity tradeQty = std::min(remaining, maker->qty);
 
+                remaining -= tradeQty;
+                maker->qty -= tradeQty;
+                bidLevel->totalVolume -= tradeQty;
+
                 listener.onTrade(TradeEvent{
                     .sequence = seq,
                     .makerOrderId = maker->orderId,
@@ -395,12 +401,10 @@ private:
                     .takerAccountId = req.accountId,
                     .takerSide = Side::Sell,
                     .price = maker->price,
-                    .qty = tradeQty
+                    .qty = tradeQty,
+                    .makerRemainingQty = maker->qty,
+                    .takerRemainingQty = remaining
                 });
-
-                remaining -= tradeQty;
-                maker->qty -= tradeQty;
-                bidLevel->totalVolume -= tradeQty;
 
                 if (maker->qty == 0) {
                     bidLevel->headOrder = maker->next;

@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OrderMatch 撮合引擎测试台</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #2ea043;
+      --green-soft: rgba(46, 160, 67, 0.15);
+      --red: #f85149;
+      --red-soft: rgba(248, 81, 73, 0.15);
+      --blue: #58a6ff;
+      --amber: #d29922;
+      --amber-soft: rgba(210, 153, 34, 0.16);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+    }
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .sub {
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 4px;
+    }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    input, select, button {
+      background: #0d1117;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+    input, select { font-family: var(--mono); }
+    button {
+      cursor: pointer;
+      font-weight: 500;
+      transition: opacity 0.15s, border-color 0.15s;
+    }
+    button:hover { border-color: var(--blue); }
+    button.primary { background: #1f6feb; border-color: #1f6feb; }
+    button.sell { background: var(--red); border-color: var(--red); }
+    button.warn { background: #9e6a03; border-color: #9e6a03; }
+    button.sm { padding: 4px 8px; font-size: 12px; }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-family: var(--mono);
+      background: rgba(139, 148, 158, 0.15);
+      color: var(--muted);
+    }
+    .badge.online { background: var(--green-soft); color: #56d364; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .field label {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .section-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    th, td {
+      text-align: left;
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 500; }
+    .log-box {
+      height: 260px;
+      overflow-y: auto;
+      background: #090c10;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .log-item {
+      padding: 6px 8px;
+      border-radius: 4px;
+      border-left: 3px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      word-break: break-all;
+    }
+    .log-item.trade {
+      border-left-color: var(--amber);
+      background: var(--amber-soft);
+      color: #f0c96a;
+    }
+    .log-item.accepted { border-left-color: var(--blue); }
+    .log-item.modified { border-left-color: #a371f7; }
+    .log-item.cancelled { border-left-color: var(--red); }
+    .log-item.error { border-left-color: var(--red); background: var(--red-soft); }
+    .empty { color: var(--muted); font-size: 12px; padding: 6px 0; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <header>
+    <div>
+      <h1>OrderMatch 撮合引擎 WebSocket 测试台</h1>
+      <div class="sub">单账户交易终端（可多开浏览器标签页并设置不同 Account ID 模拟对手盘撮合）</div>
+    </div>
+    <div class="toolbar">
+      <span class="badge" id="status"><span class="dot"></span>未连接</span>
+      <input id="wsUrl" value="ws://127.0.0.1:8080" style="width:175px" />
+      <label style="font-size:12px;color:var(--muted)">Account ID</label>
+      <input id="accountId" type="number" value="10" style="width:78px" />
+      <button class="primary" onclick="connect()">连接</button>
+      <button onclick="disconnect()">断开</button>
+    </div>
+  </header>
+
+  <div class="card">
+    <div class="section-title">下单 (Submit Order)</div>
+    <div class="form-grid">
+      <div class="field">
+        <label>交易对 (Symbol)</label>
+        <select id="sym">
+          <option value="BTC-USDT">BTC-USDT</option>
+          <option value="ETH-USDT">ETH-USDT</option>
+          <option value="SOL-USDT">SOL-USDT</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>方向 (Side)</label>
+        <select id="side">
+          <option value="buy">Buy (买)</option>
+          <option value="sell">Sell (卖)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>类型 (OrderType)</label>
+        <select id="type">
+          <option value="limit">Limit (限价)</option>
+          <option value="market">Market (市价)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>价格 (Price ticks)</label>
+        <input id="price" type="number" value="10000" min="0" />
+      </div>
+      <div class="field">
+        <label>数量 (Qty)</label>
+        <input id="qty" type="number" value="10" min="1" />
+      </div>
+      <div class="field">
+        <label>生效时间 (TIF)</label>
+        <select id="tif">
+          <option value="GTC">GTC</option>
+          <option value="IOC">IOC</option>
+          <option value="FOK">FOK</option>
+          <option value="PostOnly">PostOnly</option>
+        </select>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="primary" onclick="submitOrder()">提交订单</button>
+      <button onclick="sendPing()">Ping</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">改单 / 撤单 (Modify / Cancel)</div>
+    <div class="form-grid">
+      <div class="field">
+        <label>目标 Order ID</label>
+        <input id="mod-id" type="number" placeholder="点击下方订单自动填充" />
+      </div>
+      <div class="field">
+        <label>新价格 (newPrice)</label>
+        <input id="mod-price" type="number" value="10000" min="1" />
+      </div>
+      <div class="field">
+        <label>新数量 (newQty)</label>
+        <input id="mod-qty" type="number" value="5" min="0" />
+      </div>
+    </div>
+    <div class="actions">
+      <button class="warn" onclick="modifyOrder()">执行改单</button>
+      <button class="sell" onclick="cancelOrder()">撤销订单</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">
+      <span>当前账户活跃挂单</span>
+      <span style="font-weight:normal">点击行可填充改单栏</span>
+    </div>
+    <div id="orders"><div class="empty">暂无活跃挂单</div></div>
+  </div>
+
+  <div class="card">
+    <div class="section-title">
+      <span>WebSocket 实时推送日志</span>
+      <button class="sm" onclick="clearLog()">清空</button>
+    </div>
+    <div class="log-box" id="log"></div>
+  </div>
+</div>
+
+<script>
+let ws = null;
+const orders = new Map();
+const pendingMeta = new Map();
+
+// Support ?account=20 in URL and avoid orderId collision across browser tabs
+const params = new URLSearchParams(window.location.search);
+if (params.get('account')) {
+  document.getElementById('accountId').value = params.get('account');
+}
+let orderSeq = (Date.now() % 100000) * 100;
+
+function getAccountId() {
+  return Number(document.getElementById('accountId').value) || 10;
+}
+
+function setStatus(online) {
+  const el = document.getElementById('status');
+  el.className = online ? 'badge online' : 'badge';
+  el.innerHTML = `<span class="dot"></span>${online ? '已连接' : '未连接'}`;
+}
+
+function connect() {
+  if (ws && ws.readyState === WebSocket.OPEN) return;
+  const url = document.getElementById('wsUrl').value.trim();
+  ws = new WebSocket(url);
+
+  ws.onopen = () => {
+    orders.clear();
+    pendingMeta.clear();
+    renderOrders();
+    setStatus(true);
+    addLog('accepted', `已连接 ${url}，发送 auth accountId=${getAccountId()}`);
+    sendJson({ op: 'auth', accountId: getAccountId() });
+  };
+
+  ws.onmessage = (evt) => handleMessage(evt.data);
+
+  ws.onclose = () => {
+    setStatus(false);
+    addLog('cancelled', 'WebSocket 连接已关闭');
+  };
+
+  ws.onerror = () => {
+    addLog('error', 'WebSocket 连接错误（请确认已启动 ./build/ordermatch_gateway）');
+  };
+}
+
+function disconnect() {
+  if (ws) {
+    ws.close();
+    ws = null;
+  }
+}
+
+function sendJson(obj) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    addLog('error', '尚未连接 WebSocket');
+    return false;
+  }
+  ws.send(JSON.stringify(obj));
+  return true;
+}
+
+function sendPing() {
+  sendJson({ op: 'ping', accountId: getAccountId() });
+}
+
+function submitOrder() {
+  const orderId = ++orderSeq;
+  const symbol = document.getElementById('sym').value;
+  const side = document.getElementById('side').value;
+  const type = document.getElementById('type').value;
+  const price = type === 'market' ? 0 : (Number(document.getElementById('price').value) || 0);
+  const qty = Number(document.getElementById('qty').value) || 0;
+  const tif = document.getElementById('tif').value;
+
+  pendingMeta.set(orderId, { symbol, side });
+
+  sendJson({
+    op: 'submit',
+    orderId,
+    accountId: getAccountId(),
+    symbol,
+    side,
+    type,
+    price,
+    qty,
+    tif
+  });
+}
+
+function modifyOrder() {
+  const orderId = Number(document.getElementById('mod-id').value);
+  const price = Number(document.getElementById('mod-price').value);
+  const qty = Number(document.getElementById('mod-qty').value);
+  if (!orderId) {
+    addLog('error', '请先填写或点击选择要修改的 Order ID');
+    return;
+  }
+  sendJson({
+    op: 'modify',
+    orderId,
+    accountId: getAccountId(),
+    price,
+    qty
+  });
+}
+
+function cancelOrder(explicitOrderId) {
+  const orderId = explicitOrderId || Number(document.getElementById('mod-id').value);
+  if (!orderId) {
+    addLog('error', '请先填写或点击选择要撤销的 Order ID');
+    return;
+  }
+  sendJson({
+    op: 'cancel',
+    orderId,
+    accountId: getAccountId()
+  });
+}
+
+function fillModifyForm(orderId) {
+  const o = orders.get(orderId);
+  if (!o) return;
+  document.getElementById('mod-id').value = o.orderId;
+  document.getElementById('mod-price').value = o.price;
+  document.getElementById('mod-qty').value = o.qty;
+}
+
+function handleMessage(raw) {
+  let msg;
+  try {
+    msg = JSON.parse(raw);
+  } catch {
+    addLog('error', `收到非 JSON 消息: ${raw}`);
+    return;
+  }
+
+  const ev = msg.event;
+  if (ev === 'accepted') {
+    const meta = pendingMeta.get(msg.orderId) || {};
+    if (msg.price > 0) {
+      orders.set(msg.orderId, {
+        orderId: msg.orderId,
+        symbol: msg.symbol,
+        side: meta.side || '-',
+        price: msg.price,
+        qty: msg.qty
+      });
+      document.getElementById('mod-id').value = msg.orderId;
+      document.getElementById('mod-price').value = msg.price;
+      document.getElementById('mod-qty').value = msg.qty;
+    }
+    addLog('accepted', `[受理] #${msg.orderId} ${msg.symbol} price=${msg.price} qty=${msg.qty} seq=${msg.sequence}`);
+  } else if (ev === 'trade') {
+    const myOrderId = msg.role === 'maker' ? msg.makerOrderId : msg.takerOrderId;
+    const existing = orders.get(myOrderId);
+    if (existing) {
+      existing.qty -= msg.qty;
+      if (existing.qty <= 0) orders.delete(myOrderId);
+    }
+    addLog(
+      'trade',
+      `[成交通知 ${msg.role.toUpperCase()}] ${msg.symbol} price=${msg.price} qty=${msg.qty} (maker=#${msg.makerOrderId}, taker=#${msg.takerOrderId})`
+    );
+  } else if (ev === 'modified') {
+    const existing = orders.get(msg.orderId);
+    if (existing) {
+      existing.price = msg.newPrice;
+      existing.qty = msg.newQty;
+    }
+    addLog('modified', `[改单成功] #${msg.orderId} ${msg.oldPrice}->${msg.newPrice}, qty ${msg.oldQty}->${msg.newQty}`);
+  } else if (ev === 'cancelled') {
+    orders.delete(msg.orderId);
+    addLog('cancelled', `[已撤单] #${msg.orderId} remaining=${msg.remainingQty} reason=${msg.reason}`);
+  } else if (ev === 'error') {
+    addLog('error', `[错误] ${msg.msg}`);
+  } else {
+    addLog('accepted', raw);
+  }
+
+  renderOrders();
+}
+
+function renderOrders() {
+  const container = document.getElementById('orders');
+  if (orders.size === 0) {
+    container.innerHTML = '<div class="empty">暂无活跃挂单</div>';
+    return;
+  }
+  let rows = '';
+  for (const o of orders.values()) {
+    rows += `
+      <tr style="cursor:pointer" onclick="fillModifyForm(${o.orderId})">
+        <td>#${o.orderId}</td>
+        <td>${o.symbol}</td>
+        <td style="color:${o.side === 'buy' ? '#56d364' : '#f85149'}">${o.side.toUpperCase()}</td>
+        <td>${o.price}</td>
+        <td>${o.qty}</td>
+        <td><button class="sm sell" onclick="event.stopPropagation();cancelOrder(${o.orderId})">撤单</button></td>
+      </tr>
+    `;
+  }
+  container.innerHTML = `
+    <table>
+      <thead><tr><th>OrderId</th><th>Symbol</th><th>Side</th><th>Price</th><th>Qty</th><th>操作</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+}
+
+function addLog(cls, text) {
+  const box = document.getElementById('log');
+  const div = document.createElement('div');
+  div.className = `log-item ${cls}`;
+  div.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+  box.prepend(div);
+}
+
+function clearLog() {
+  document.getElementById('log').innerHTML = '';
+}
+</script>
+</body>
+</html>

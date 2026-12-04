@@ -1,0 +1,162 @@
+#pragma once
+
+#include "common/ring_buffer.hpp"
+#include "common/types.hpp"
+#include "orderbook/order_book.hpp"
+#include "orderbook/ring_buffer.hpp"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <thread>
+#include <type_traits>
+#include <unordered_map>
+
+namespace orderbook::router {
+
+enum class CommandType : std::uint8_t {
+    Submit = 0,
+    Cancel = 1,
+    Modify = 2
+};
+
+struct alignas(64) ShardCommand {
+    CommandType type{CommandType::Submit};
+    SymbolId symbolId{0};
+    SequenceId routerSeq{0};
+    AccountId accountId{0};
+    OrderId cancelOrderId{0};
+    union {
+        OrderRequest submit;
+        ModifyOrderRequest modify;
+    };
+
+    ShardCommand() noexcept : type(CommandType::Submit), submit{} {}
+};
+
+static_assert(std::is_trivially_copyable_v<ShardCommand>);
+
+struct alignas(64) ShardEvent {
+    SymbolId symbolId{0};
+    AccountId accountId{0}; // Target account for Accepted / Cancelled / Modified
+    OrderBookEvent event{};
+};
+
+static_assert(std::is_trivially_copyable_v<ShardEvent>);
+
+/**
+ * @brief Single-threaded matching shard owning one or more Symbol OrderBooks.
+ */
+class MatchingShard {
+public:
+    static constexpr std::size_t kRingCapacity = 65536;
+
+    explicit MatchingShard(std::size_t shardIndex)
+        : shardIndex_(shardIndex) {}
+
+    ~MatchingShard() {
+        stop();
+    }
+
+    MatchingShard(const MatchingShard&) = delete;
+    MatchingShard& operator=(const MatchingShard&) = delete;
+
+    void start() {
+        if (running_.exchange(true, std::memory_order_acq_rel)) {
+            return;
+        }
+        worker_ = std::thread([this]() { runLoop(); });
+    }
+
+    void stop() {
+        if (!running_.exchange(false, std::memory_order_acq_rel)) {
+            return;
+        }
+        if (worker_.joinable()) {
+            worker_.join();
+        }
+    }
+
+    [[nodiscard]] bool tryPushCommand(const ShardCommand& cmd) noexcept {
+        return inputRing_.tryPush(cmd);
+    }
+
+    void pushCommand(const ShardCommand& cmd) noexcept {
+        inputRing_.push(cmd);
+    }
+
+    template <typename Fn>
+    std::size_t drainEvents(std::size_t maxCount, Fn&& fn) {
+        return outputRing_.popBatch(maxCount, std::forward<Fn>(fn));
+    }
+
+    [[nodiscard]] std::size_t shardIndex() const noexcept { return shardIndex_; }
+
+private:
+    class ShardListener {
+    public:
+        ShardListener(SpscRingBuffer<ShardEvent, kRingCapacity>& out,
+                      SymbolId symbolId,
+                      AccountId accountId) noexcept
+            : out_(out), symbolId_(symbolId), accountId_(accountId) {}
+
+        void onOrderAccepted(const OrderAcceptedEvent& e) noexcept {
+            out_.push(ShardEvent{symbolId_, accountId_, OrderBookEvent{e}});
+        }
+
+        void onTrade(const TradeEvent& e) noexcept {
+            out_.push(ShardEvent{symbolId_, accountId_, OrderBookEvent{e}});
+        }
+
+        void onOrderCancelled(const OrderCancelledEvent& e) noexcept {
+            out_.push(ShardEvent{symbolId_, accountId_, OrderBookEvent{e}});
+        }
+
+        void onOrderModified(const OrderModifiedEvent& e) noexcept {
+            out_.push(ShardEvent{symbolId_, accountId_, OrderBookEvent{e}});
+        }
+
+    private:
+        SpscRingBuffer<ShardEvent, kRingCapacity>& out_;
+        SymbolId symbolId_;
+        AccountId accountId_;
+    };
+
+    void runLoop() {
+        ShardCommand cmd;
+        while (running_.load(std::memory_order_acquire) || !inputRing_.empty()) {
+            if (!inputRing_.tryPop(cmd)) {
+                std::this_thread::yield();
+                continue;
+            }
+            processCommand(cmd);
+        }
+    }
+
+    void processCommand(const ShardCommand& cmd) {
+        auto [it, inserted] = books_.try_emplace(cmd.symbolId, 65536, 4096);
+        OrderBook& book = it->second;
+        ShardListener listener(outputRing_, cmd.symbolId, cmd.accountId);
+
+        switch (cmd.type) {
+            case CommandType::Submit:
+                book.submitOrder(cmd.submit, listener);
+                break;
+            case CommandType::Cancel:
+                book.cancelOrder(cmd.cancelOrderId, listener);
+                break;
+            case CommandType::Modify:
+                book.modifyOrder(cmd.modify, listener);
+                break;
+        }
+    }
+
+    std::size_t shardIndex_;
+    std::atomic<bool> running_{false};
+    std::thread worker_;
+    SpscRingBuffer<ShardCommand, kRingCapacity> inputRing_;
+    SpscRingBuffer<ShardEvent, kRingCapacity> outputRing_;
+    std::unordered_map<SymbolId, OrderBook> books_;
+};
+
+} // namespace orderbook::router
