@@ -144,7 +144,7 @@ private:
 } // namespace
 
 static void testRouterSequencerSharding() {
-    RouterSequencer router(2);
+    RouterSequencer router(2, 0); // Exercise CPU core affinity on shard worker threads
     router.pinSymbolToShard("BTC-USDT", 0);
     router.pinSymbolToShard("ETH-USDT", 1);
     CHECK(router.shardForSymbol("BTC-USDT") == 0);

@@ -51,15 +51,15 @@ static ShardCommand makeModify(SymbolId symId, SequenceId seq, ModifyOrderReques
 
 int main() {
     const std::vector<PeerEndpoint> peers = {
-        {1, "127.0.0.1:19101"},
-        {2, "127.0.0.1:19102"},
-        {3, "127.0.0.1:19103"}
+        {1, "127.0.0.1:29101"},
+        {2, "127.0.0.1:29102"},
+        {3, "127.0.0.1:29103"}
     };
 
     std::vector<std::unique_ptr<RaftMatchingNode>> nodes;
     for (std::size_t i = 0; i < peers.size(); ++i) {
         auto node = std::make_unique<RaftMatchingNode>();
-        const int port = 19101 + static_cast<int>(i);
+        const int port = 29101 + static_cast<int>(i);
         CHECK(node->start(peers[i].id, peers[i].endpoint, port, peers, 40, 120, 250));
         nodes.push_back(std::move(node));
     }

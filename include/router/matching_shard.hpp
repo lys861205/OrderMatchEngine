@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/cpu_affinity.hpp"
 #include "common/ring_buffer.hpp"
 #include "common/types.hpp"
 #include "orderbook/order_book.hpp"
@@ -51,8 +52,12 @@ class MatchingShard {
 public:
     static constexpr std::size_t kRingCapacity = 65536;
 
-    explicit MatchingShard(std::size_t shardIndex)
-        : shardIndex_(shardIndex) {}
+    explicit MatchingShard(std::size_t shardIndex, int cpuCore = -1)
+        : shardIndex_(shardIndex), cpuCore_(cpuCore) {}
+
+    void setCpuCore(int cpuCore) noexcept { cpuCore_ = cpuCore; }
+    [[nodiscard]] int cpuCore() const noexcept { return cpuCore_; }
+    [[nodiscard]] bool isPinned() const noexcept { return pinned_.load(std::memory_order_acquire); }
 
     ~MatchingShard() {
         stop();
@@ -123,6 +128,9 @@ private:
     };
 
     void runLoop() {
+        if (cpuCore_ >= 0) {
+            pinned_.store(pinCurrentThreadToCore(cpuCore_), std::memory_order_release);
+        }
         ShardCommand cmd;
         while (running_.load(std::memory_order_acquire) || !inputRing_.empty()) {
             if (!inputRing_.tryPop(cmd)) {
@@ -152,6 +160,8 @@ private:
     }
 
     std::size_t shardIndex_;
+    int cpuCore_{-1};
+    std::atomic<bool> pinned_{false};
     std::atomic<bool> running_{false};
     std::thread worker_;
     SpscRingBuffer<ShardCommand, kRingCapacity> inputRing_;

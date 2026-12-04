@@ -20,11 +20,18 @@ namespace orderbook::router {
  */
 class RouterSequencer {
 public:
-    explicit RouterSequencer(std::size_t numShards = 2) {
+    explicit RouterSequencer(std::size_t numShards = 2, int baseCpuCore = -1) {
         const std::size_t count = numShards > 0 ? numShards : 1;
         shards_.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
-            shards_.push_back(std::make_unique<MatchingShard>(i));
+            const int core = (baseCpuCore >= 0) ? (baseCpuCore + static_cast<int>(i)) : -1;
+            shards_.push_back(std::make_unique<MatchingShard>(i, core));
+        }
+    }
+
+    void pinShardToCore(std::size_t shardIndex, int cpuCore) noexcept {
+        if (shardIndex < shards_.size()) {
+            shards_[shardIndex]->setCpuCore(cpuCore);
         }
     }
 

@@ -18,14 +18,18 @@ void handleSignal(int) {
 
 int main(int argc, char* argv[]) {
     std::uint16_t port = 8080;
+    int baseCpuCore = -1;
     if (argc > 1) {
         port = static_cast<std::uint16_t>(std::stoi(argv[1]));
+    }
+    if (argc > 2) {
+        baseCpuCore = std::stoi(argv[2]);
     }
 
     std::signal(SIGINT, handleSignal);
     std::signal(SIGTERM, handleSignal);
 
-    orderbook::router::RouterSequencer router(2);
+    orderbook::router::RouterSequencer router(2, baseCpuCore);
     router.pinSymbolToShard("BTC-USDT", 0);
     router.pinSymbolToShard("ETH-USDT", 1);
     router.start();
