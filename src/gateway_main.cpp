@@ -1,3 +1,4 @@
+#include "common/memory_prefault.hpp"
 #include "router/router_sequencer.hpp"
 #include "router/ws_gateway.hpp"
 
@@ -28,6 +29,9 @@ int main(int argc, char* argv[]) {
 
     std::signal(SIGINT, handleSignal);
     std::signal(SIGTERM, handleSignal);
+
+    const bool memLocked = orderbook::lockProcessMemory();
+    (void)memLocked;
 
     orderbook::router::RouterSequencer router(2, baseCpuCore);
     router.pinSymbolToShard("BTC-USDT", 0);

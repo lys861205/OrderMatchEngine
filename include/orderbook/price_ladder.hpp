@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/memory_prefault.hpp"
 #include "orderbook/flat_hash_map.hpp"
 #include "orderbook/order.hpp"
 
@@ -7,7 +8,6 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 
 namespace orderbook {
 
@@ -29,11 +29,17 @@ public:
     static constexpr std::size_t kNpos = ~static_cast<std::size_t>(0);
 
     explicit PriceSideLadder(std::size_t outlierCapacity = 256)
-        : slab_(std::make_unique<Slab>()),
+        : slabBuf_(1),
+          slab_(slabBuf_.data()),
           outlierMap_(outlierCapacity) {}
 
     PriceSideLadder(const PriceSideLadder&) = delete;
     PriceSideLadder& operator=(const PriceSideLadder&) = delete;
+
+    void warmTlb() const noexcept {
+        slabBuf_.warmTlb();
+        outlierMap_.warmTlb();
+    }
 
     void configureBand(Price basePrice, Price tickSize) noexcept {
         tickSize_ = tickSize > 0 ? tickSize : 1;
@@ -309,7 +315,8 @@ private:
         spliceBefore(cur, node);
     }
 
-    std::unique_ptr<Slab> slab_;
+    PrefaultedBuffer<Slab> slabBuf_;
+    Slab* slab_{nullptr};
     FlatHashMap<Price, Limit*> outlierMap_;
     Limit* best_{nullptr};
     Limit* worst_{nullptr};

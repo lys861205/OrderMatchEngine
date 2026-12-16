@@ -1,10 +1,12 @@
 #pragma once
 
+#include "common/memory_prefault.hpp"
+
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <type_traits>
+#include <utility>
 
 namespace orderbook {
 
@@ -12,6 +14,7 @@ namespace orderbook {
  * @brief Pre-allocated open-addressing flat hash map with backward-shift deletion.
  *
  * Designed for low-latency hot paths (`OrderId -> Order*`, `Price -> Limit*`):
+ *  - HugePage / page-aligned backing + physical page pre-faulting & `mlock` at startup
  *  - Zero heap allocations on insert/find/erase once pre-sized
  *  - 16-byte key/value slots (4 slots per 64-byte CPU cache line)
  *  - SplitMix64 hash finalizer prevents clustering on sequential IDs or tick-aligned prices
@@ -32,7 +35,7 @@ public:
         const std::size_t minCap = expectedElements < 8 ? 16 : expectedElements * 2;
         capacity_ = std::bit_ceil(minCap);
         mask_ = capacity_ - 1;
-        slots_ = std::make_unique<Slot[]>(capacity_);
+        slots_ = PrefaultedBuffer<Slot>(capacity_);
     }
 
     FlatHashMap(const FlatHashMap&) = delete;
@@ -43,6 +46,10 @@ public:
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
     [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
     [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
+    [[nodiscard]] BackingMode backingMode() const noexcept { return slots_.backingMode(); }
+    [[nodiscard]] bool isMemoryLocked() const noexcept { return slots_.isLocked(); }
+
+    void warmTlb() const noexcept { slots_.warmTlb(); }
 
     [[nodiscard]] bool contains(Key key) const noexcept {
         return findSlot(key) != kNpos;
@@ -147,7 +154,7 @@ private:
     void rehash(std::size_t newCap) {
         const std::size_t cap = std::bit_ceil(newCap);
         const std::size_t newMask = cap - 1;
-        auto newSlots = std::make_unique<Slot[]>(cap);
+        PrefaultedBuffer<Slot> newSlots(cap);
 
         for (std::size_t i = 0; i < capacity_; ++i) {
             if (slots_[i].key != EmptyKey) {
@@ -164,7 +171,7 @@ private:
         mask_ = newMask;
     }
 
-    std::unique_ptr<Slot[]> slots_;
+    PrefaultedBuffer<Slot> slots_;
     std::size_t capacity_{0};
     std::size_t mask_{0};
     std::size_t size_{0};

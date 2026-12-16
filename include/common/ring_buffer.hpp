@@ -1,6 +1,7 @@
 #pragma once
 
-#include <array>
+#include "common/memory_prefault.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <thread>
@@ -15,14 +16,18 @@ namespace orderbook {
  *  - 64-byte cache-line padding between head_ and tail_ to prevent false sharing
  *  - Cached head/tail indices to minimize cross-core atomic loads
  *  - Acquire/Release memory ordering (no seq_cst barriers)
+ *  - HugePage / page-aligned heap backing with eager physical page pre-faulting & `mlock`
+ *    (also avoids multi-megabyte stack overflow when Capacity * sizeof(T) >= 2 MB)
  */
 template <typename T, std::size_t Capacity>
     requires ((Capacity >= 2) && ((Capacity & (Capacity - 1)) == 0))
 class SpscRingBuffer {
 public:
-    SpscRingBuffer() = default;
+    SpscRingBuffer() : buffer_(Capacity) {}
     SpscRingBuffer(const SpscRingBuffer&) = delete;
     SpscRingBuffer& operator=(const SpscRingBuffer&) = delete;
+
+    void warmTlb() const noexcept { buffer_.warmTlb(); }
 
     [[nodiscard]] bool tryPush(const T& item) noexcept {
         const std::size_t head = head_.load(std::memory_order_relaxed);
@@ -98,7 +103,7 @@ private:
     alignas(64) std::atomic<std::size_t> tail_{0};
     std::size_t cachedHead_{0};
 
-    alignas(64) std::array<T, Capacity> buffer_{};
+    alignas(64) PrefaultedBuffer<T> buffer_;
 };
 
 } // namespace orderbook

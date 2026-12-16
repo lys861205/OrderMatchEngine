@@ -54,10 +54,15 @@ public:
         }
     }
 
-    void pinSymbolToShard(std::string_view symbol, std::size_t shardIndex) {
+    void pinSymbolToShard(std::string_view symbol,
+                          std::size_t shardIndex,
+                          std::size_t initialOrderCapacity = 65536,
+                          std::size_t initialLimitCapacity = 4096,
+                          PriceLadderConfig ladderCfg = {}) {
         const std::size_t idx = shardIndex % shards_.size();
         const SymbolId symId = getOrCreateSymbolId(symbol);
         symbolToShard_[symId] = idx;
+        shards_[idx]->preallocateSymbol(symId, initialOrderCapacity, initialLimitCapacity, ladderCfg);
     }
 
     [[nodiscard]] bool routeCommand(const ClientCommand& cmd) {

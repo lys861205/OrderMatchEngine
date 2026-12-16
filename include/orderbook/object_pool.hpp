@@ -1,5 +1,7 @@
 #pragma once
 
+#include "common/memory_prefault.hpp"
+
 #include <cstddef>
 #include <memory>
 #include <new>
@@ -9,10 +11,11 @@
 namespace orderbook {
 
 /**
- * @brief Pre-allocated chunked object pool with O(1) allocate/deallocate and pointer stability.
+ * @brief Pre-allocated chunked object pool with O(1) allocate/deallocate, pointer stability,
+ *        HugePage / page-aligned backing, physical page pre-faulting, and `mlock` pinning.
  *
- * Eliminates malloc/free on the matching hot path while keeping all previously
- * allocated pointers valid even if additional slabs are allocated.
+ * Eliminates malloc/free and lazy Copy-on-Write page faults on the matching hot path while
+ * keeping all previously allocated pointers valid even if additional slabs are allocated.
  */
 template <typename T>
 class ObjectPool {
@@ -22,11 +25,7 @@ public:
         allocateChunk(initialCapacity > 0 ? initialCapacity : chunkCapacity_);
     }
 
-    ~ObjectPool() {
-        // Note: OrderBook returns all live nodes before destruction or relies on trivial/safe cleanup.
-        // We track live objects via in-use count only if needed; here T is trivially destructible
-        // or explicitly destroyed on deallocate().
-    }
+    ~ObjectPool() = default;
 
     ObjectPool(const ObjectPool&) = delete;
     ObjectPool& operator=(const ObjectPool&) = delete;
@@ -55,8 +54,15 @@ public:
         --inUse_;
     }
 
+    void warmTlb() const noexcept {
+        for (const auto& chunk : chunks_) {
+            chunk.warmTlb();
+        }
+    }
+
     [[nodiscard]] std::size_t inUse() const noexcept { return inUse_; }
     [[nodiscard]] std::size_t capacity() const noexcept { return totalCapacity_; }
+    [[nodiscard]] std::size_t chunkCount() const noexcept { return chunks_.size(); }
 
 private:
     union alignas(alignof(T) > alignof(void*) ? alignof(T) : alignof(void*)) Slot {
@@ -65,7 +71,7 @@ private:
     };
 
     void allocateChunk(std::size_t count) {
-        auto chunk = std::make_unique<Slot[]>(count);
+        PrefaultedBuffer<Slot> chunk(count);
         for (std::size_t i = 0; i + 1 < count; ++i) {
             chunk[i].nextFree = &chunk[i + 1];
         }
@@ -79,7 +85,7 @@ private:
     std::size_t totalCapacity_{0};
     std::size_t inUse_{0};
     Slot* freeHead_{nullptr};
-    std::vector<std::unique_ptr<Slot[]>> chunks_;
+    std::vector<PrefaultedBuffer<Slot>> chunks_;
 };
 
 } // namespace orderbook

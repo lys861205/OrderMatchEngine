@@ -411,6 +411,18 @@ public:
     [[nodiscard]] SequenceId currentSequence() const noexcept { return sequence_; }
     [[nodiscard]] Price tickSize() const noexcept { return tickSize_; }
 
+    /**
+     * @brief Re-touch all pre-faulted backing pages (pools, price ladders, flat hash map)
+     *        to warm dTLB entries on the pinned matching core before market open.
+     */
+    void warmMemory() const noexcept {
+        orderPool_.warmTlb();
+        limitPool_.warmTlb();
+        bids_.warmTlb();
+        asks_.warmTlb();
+        orderMap_.warmTlb();
+    }
+
     [[nodiscard]] L2Snapshot getL2Depth(std::size_t maxLevels = 10) const {
         L2Snapshot snap;
         snap.bids.reserve(std::min(maxLevels, bids_.size()));

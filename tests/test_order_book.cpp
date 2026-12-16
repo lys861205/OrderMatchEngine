@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 
+#include "common/memory_prefault.hpp"
 #include "orderbook/flat_hash_map.hpp"
 #include "orderbook/order_book.hpp"
 #include "orderbook/price_ladder.hpp"
@@ -691,7 +692,55 @@ static void testSelfTradePreventionModesAndFok() {
     }
 }
 
+static void testMemoryPrefaultHugePageAndMlock() {
+    (void)lockProcessMemory();
+
+    // 1. Small buffer (< 64 KB) -> aligned heap backing, zeroed & pre-faulted
+    {
+        PrefaultedBuffer<Order> smallBuf(16);
+        assert(smallBuf.size() == 16);
+        assert(smallBuf.data() != nullptr);
+        assert((reinterpret_cast<std::uintptr_t>(smallBuf.data()) % 64U) == 0);
+        assert(smallBuf.backingMode() == BackingMode::AlignedHeap);
+        for (std::size_t i = 0; i < smallBuf.size(); ++i) {
+            assert(smallBuf[i].orderId == 0 && smallBuf[i].qty == 0);
+            smallBuf[i].orderId = i + 1;
+        }
+        smallBuf.warmTlb();
+    }
+
+    // 2. Large buffer (>= 2 MB: 65536 * 64B = 4 MB) -> mmap / HugePage backing + move semantics
+    {
+        PrefaultedBuffer<Order> largeBuf(65536);
+        assert(largeBuf.size() == 65536);
+        assert(largeBuf.mappedBytes() >= 65536 * sizeof(Order));
+        assert((reinterpret_cast<std::uintptr_t>(largeBuf.data()) % 64U) == 0);
+#if defined(__linux__) || defined(__APPLE__)
+        assert(largeBuf.backingMode() == BackingMode::MmapNormalOrThp ||
+               largeBuf.backingMode() == BackingMode::MmapExplicitHugePage);
+#endif
+        largeBuf[0].orderId = 1001;
+        largeBuf[65535].orderId = 9999;
+
+        PrefaultedBuffer<Order> movedBuf(std::move(largeBuf));
+        assert(largeBuf.data() == nullptr && largeBuf.empty());
+        assert(movedBuf.size() == 65536);
+        assert(movedBuf[0].orderId == 1001 && movedBuf[65535].orderId == 9999);
+        movedBuf.warmTlb();
+    }
+
+    // 3. OrderBook full warmMemory() smoke test
+    {
+        OrderBook book(65536, 4096);
+        book.warmMemory();
+        BufferedEventListener listener;
+        book.submitOrder({1, 10, Side::Buy, OrderType::Limit, 10000, 25}, listener);
+        assert(book.bestBid() == 10000);
+    }
+}
+
 int main() {
+    testMemoryPrefaultHugePageAndMlock();
     testLimitRestingAndL2Depth();
     testPriceTimePriority();
     testPartialFillAndRestOnBook();

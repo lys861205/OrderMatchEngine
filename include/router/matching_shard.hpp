@@ -97,6 +97,17 @@ public:
 
     [[nodiscard]] std::size_t shardIndex() const noexcept { return shardIndex_; }
 
+    /**
+     * @brief Pre-allocate and pre-fault an OrderBook for `symbolId` before starting the matching loop,
+     *        avoiding first-order cold construction on the matching hot path.
+     */
+    void preallocateSymbol(SymbolId symbolId,
+                           std::size_t initialOrderCapacity = 65536,
+                           std::size_t initialLimitCapacity = 4096,
+                           PriceLadderConfig ladderCfg = {}) {
+        books_.try_emplace(symbolId, initialOrderCapacity, initialLimitCapacity, ladderCfg);
+    }
+
 private:
     class ShardListener {
     public:
@@ -135,6 +146,14 @@ private:
         if (cpuCore_ >= 0) {
             pinned_.store(pinCurrentThreadToCore(cpuCore_), std::memory_order_release);
         }
+        // Warm dTLB entries for input/output ring buffers & pre-registered books on the pinned core
+        inputRing_.warmTlb();
+        outputRing_.warmTlb();
+        for (const auto& [symId, book] : books_) {
+            (void)symId;
+            book.warmMemory();
+        }
+
         ShardCommand cmd;
         while (running_.load(std::memory_order_acquire) || !inputRing_.empty()) {
             if (!inputRing_.tryPop(cmd)) {

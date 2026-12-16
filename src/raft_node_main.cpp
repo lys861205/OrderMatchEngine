@@ -1,3 +1,4 @@
+#include "common/memory_prefault.hpp"
 #include "consensus/raft_command_router.hpp"
 #include "consensus/raft_matching_node.hpp"
 #include "router/ws_gateway.hpp"
@@ -85,6 +86,8 @@ int main(int argc, char* argv[]) {
 
     std::signal(SIGINT, handleSignal);
     std::signal(SIGTERM, handleSignal);
+
+    (void)orderbook::lockProcessMemory();
 
     orderbook::consensus::RaftMatchingNode raftNode;
     if (!raftNode.start(nodeId, myEndpoint, raftPort, peers, 50, 150, 300, logLevel)) {

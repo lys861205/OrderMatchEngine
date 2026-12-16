@@ -1,3 +1,4 @@
+#include "common/memory_prefault.hpp"
 #include "orderbook/order_book.hpp"
 
 #include <algorithm>
@@ -27,6 +28,8 @@ struct BenchOp {
 } // namespace
 
 int main() {
+    (void)lockProcessMemory();
+
     constexpr std::size_t kNumOps = 1'000'000;
     std::vector<BenchOp> ops;
     ops.reserve(kNumOps);
