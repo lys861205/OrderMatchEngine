@@ -9,11 +9,11 @@
 - **严格价格时间优先（Price-Time Priority）**：
   - 买盘（Bids）按价格从高到低、卖盘（Asks）按价格从低到高排序，同一价格档位内严格按照先进先出（FIFO）顺序撮合。
 - **三层全零堆分配复合数据结构（True Zero Hot-Path Heap Allocation）**：
-  - **价格优先层（[`PriceSideLadder`](include/orderbook/price_ladder.hpp)）**：彻底移除 `std::map` 红黑树，采用 **65,536 Tick 平坦直接寻址数组**（`O(1)` 零哈希定位已有档位）+ **常驻 L1 Cache（~8.1 KB）的三级 64 位分层位图**（利用 `std::countr_zero` / `std::countl_zero` 硬件位扫描指令 `O(1)` 定位相邻非空价格档位）+ **`Limit` 侵入式有序双向链表**（单次指针解引用访问 BBO 与扫盘切换）+ 超界离群价格 [`FlatHashMap`](include/orderbook/flat_hash_map.hpp) 兜底。原生支持股票/期货**涨跌停板与最小变动价位配置（[`PriceLadderConfig`](include/common/types.hpp)）**及首单自动居中锚定。
+  - **价格优先层（[`PriceSideLadder`](include/orderbook/price_ladder.hpp)）**：采用 **65,536 Tick 平坦直接寻址数组**（`O(1)` 零哈希定位已有档位）+ **常驻 L1 Cache（~8.1 KB）的三级 64 位分层位图**（利用 `std::countr_zero` / `std::countl_zero` 硬件位扫描指令 `O(1)` 定位相邻非空价格档位）+ **`Limit` 侵入式有序双向链表**（单次指针解引用访问 BBO 与扫盘切换）+ 超界离群价格 [`FlatHashMap`](include/orderbook/flat_hash_map.hpp) 兜底。原生支持股票/期货**涨跌停板与最小变动价位配置（[`PriceLadderConfig`](include/common/types.hpp)）**及首单自动居中锚定。
   - **时间队列层（[`Order`](include/orderbook/order.hpp) & [`Limit`](include/orderbook/order.hpp)）**：每个价格档位内部采用侵入式双向链表，结合分块预分配对象池 [`ObjectPool`](include/orderbook/object_pool.hpp) 实现 `O(1)` 节点分配回收与指针稳定。
-  - **订单索引层（[`FlatHashMap`](include/orderbook/flat_hash_map.hpp)）**：彻底移除 `std::unordered_map` 链式桶节点分配，自研预分配**开放寻址平坦哈希表**（16B 紧凑 KV 槽位、单条 64B 缓存行容纳 4 槽、线性探测 + **Knuth Algorithm R 后移填坑删除实现永久零墓碑**），结合 `findSlot` / `eraseAt` 单次探测删除实现严格 **`O(1)` 零分配撤单**。
+  - **订单索引层（[`FlatHashMap`](include/orderbook/flat_hash_map.hpp)）**：自研预分配**开放寻址平坦哈希表**（16B 紧凑 KV 槽位、单条 64B 缓存行容纳 4 槽、线性探测 + **Knuth Algorithm R 后移填坑删除实现永久零墓碑**），结合 `findSlot` / `eraseAt` 单次探测删除实现严格 **`O(1)` 零分配撤单**。
 - **极致单缓存行压缩（64-Byte Single Cache Line Packing）& 定点数化**：
-  - 消除 `Order` 与所属 `Limit` 的冗余价格存储，将 [`Order`](include/orderbook/order.hpp)（原 128B 双缓存行）与 [`Limit`](include/orderbook/order.hpp) 均严格压缩至 **64 字节单条 CPU 缓存行**（`static_assert(sizeof(Order) == 64 && sizeof(Limit) == 64)`），L1/L2 缓存有效容量翻倍；价格与数量全程采用 `uint64_t` 定点数（Tick / Lot）。
+  - 消除 `Order` 与所属 `Limit` 的冗余价格存储，将 [`Order`](include/orderbook/order.hpp) 与 [`Limit`](include/orderbook/order.hpp) 均严格压缩至 **64 字节单条 CPU 缓存行**（`static_assert(sizeof(Order) == 64 && sizeof(Limit) == 64)`）；价格与数量全程采用 `uint64_t` 定点数（Tick / Lot）。
 - **机构级交易语义、自成交防范（STP）与账户鉴权**：
   - **限价单（`Limit`）** & **市价单（`Market`）**（市价单绝不入簿，流动性耗尽时余量自动撤单）。
   - **`GTC`**、**`IOC`**、**`FOK`**、**`PostOnly`**（只做 Maker，交叉则直接撤单）。
@@ -118,15 +118,13 @@ ctest --test-dir build --output-on-failure
 
 ## 性能基准测试（1,000,000 次随机限价/市价/撤单混合操作，AppleClang `-O3`）
 
-将底层数据结构从 `std::map` + `std::unordered_map` + `128B Order` 重构为 `PriceSideLadder`（平坦数组 + 三级 64 位位图 + 侵入式链表）+ `FlatHashMap` + `64B Order` 后的同机实测对比：
-
-| 指标 | 优化前 (`std::map` + `unordered_map` + 128B `Order`) | 优化后 (`PriceSideLadder` + `FlatHashMap` + 64B `Order`) | 提升幅度 |
-| :--- | :---: | :---: | :---: |
-| **纯引擎无计时器吞吐** | — | **`11.03 M ops/sec` (`90.65 ns/op`)** | **单核破千万 ops/sec** |
-| **带逐笔计时总吞吐** | `2.38 M ops/sec` (`0.42 s`) | **`3.55 M ops/sec` (`0.28 s`)** | **+49.2%** |
-| **p50 延迟** *(含计时器开销)* | `204 ns` | **`157 ns`** | **-23.0%** |
-| **p95 延迟** *(含计时器开销)* | `697 ns` | **`309 ns`** | **-55.7%** |
-| **p99 延迟** *(含计时器开销)* | `1194 ns` (`1.19 µs`) | **`463 ns`** | **-61.2%** |
+| 指标 | 实测结果 |
+| :--- | :---: |
+| **纯引擎吞吐量（无逐笔计时器开销）** | **`11.03 M ops/sec`（平均 `90.65 ns/op`）** |
+| **带逐笔计时总吞吐量** | **`3.55 M ops/sec`（`0.28 s`）** |
+| **p50 延迟** | **`157 ns`** |
+| **p95 延迟** | **`309 ns`** |
+| **p99 延迟** | **`463 ns`** |
 
 ---
 
