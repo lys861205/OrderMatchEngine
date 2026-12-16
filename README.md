@@ -14,6 +14,9 @@
   - **订单索引层（[`FlatHashMap`](include/orderbook/flat_hash_map.hpp)）**：自研预分配**开放寻址平坦哈希表**（16B 紧凑 KV 槽位、单条 64B 缓存行容纳 4 槽、线性探测 + **Knuth Algorithm R 后移填坑删除实现永久零墓碑**），结合 `findSlot` / `eraseAt` 单次探测删除实现严格 **`O(1)` 零分配撤单**。
 - **极致单缓存行压缩（64-Byte Single Cache Line Packing）& 定点数化**：
   - 消除 `Order` 与所属 `Limit` 的冗余价格存储，将 [`Order`](include/orderbook/order.hpp) 与 [`Limit`](include/orderbook/order.hpp) 均严格压缩至 **64 字节单条 CPU 缓存行**（`static_assert(sizeof(Order) == 64 && sizeof(Limit) == 64)`）；价格与数量全程采用 `uint64_t` 定点数（Tick / Lot）。
+- **物理内存锁定、2MB 大页（HugePages）与启动预热（[`memory_prefault.hpp`](include/common/memory_prefault.hpp)）**：
+  - 核心容器（[`ObjectPool`](include/orderbook/object_pool.hpp)、[`FlatHashMap`](include/orderbook/flat_hash_map.hpp)、[`PriceSideLadder`](include/orderbook/price_ladder.hpp)、[`SpscRingBuffer`](include/common/ring_buffer.hpp)）统一底层接入 [`PrefaultedBuffer<T>`](include/common/memory_prefault.hpp)：支持三级自适应内存承载（`>= 2 MB` 优先显式静态 2MB 大页 `MAP_HUGETLB` / 透明大页 `MADV_HUGEPAGE` -> `>= 64 KB` 页对齐匿名 `mmap` -> 64B 对齐堆兜底），大幅降低随机跳址下的 **TLB Miss**。
+  - 启动期强制写遍历所有物理页帧（Pre-faulting）并执行进程级 `mlockall` 与缓冲区级 `mlock` / `VirtualLock` 物理锁页，结合交易对预建簿（`preallocateSymbol`）与绑核后本地 `dTLB` 预热（`warmMemory` / `warmTlb`），彻底消除盘中缺页中断（CoW Page Fault）、Swap 换页及首单冷启动延迟毛刺。
 - **机构级交易语义、自成交防范（STP）与账户鉴权**：
   - **限价单（`Limit`）** & **市价单（`Market`）**（市价单绝不入簿，流动性耗尽时余量自动撤单）。
   - **`GTC`**、**`IOC`**、**`FOK`**、**`PostOnly`**（只做 Maker，交叉则直接撤单）。
@@ -39,7 +42,8 @@ OrderMatch/
 ├── include/
 │   ├── common/                       # 公共基础定义（撮合、路由、共识共用）
 │   │   ├── cpu_affinity.hpp          # 跨平台线程 CPU 核心亲和性绑定 (Linux/macOS/Windows)
-│   │   ├── ring_buffer.hpp           # 无锁 SPSC RingBuffer 模板（Acquire-Release + 缓存索引）
+│   │   ├── memory_prefault.hpp       # 2MB 大页 (HugePages)、物理页预热 (Pre-faulting) 与 mlock 锁页缓冲区
+│   │   ├── ring_buffer.hpp           # 无锁 SPSC RingBuffer 模板（大页预热 + Acquire-Release + 缓存索引）
 │   │   └── types.hpp                 # 定点数类型、STP/TIF/拒单枚举、涨跌停配置与事件结构体
 │   ├── orderbook/                    # 撮合引擎核心模块（100% 零热路径堆分配）
 │   │   ├── flat_hash_map.hpp         # 预分配开放寻址平坦哈希表（线性探测 + 后移删除零墓碑）
@@ -113,6 +117,18 @@ ctest --test-dir build --output-on-failure
 ```
 - 默认启动 3 个节点（Raft 端口 `19101~19103`，WebSocket 端口 `8081~8083`），日志输出至 `logs/raft_node_<id>.log`，按 `Ctrl+C` 自动停止全部节点。
 - 也可自定义节点数与起始端口：`./scripts/start_raft_cluster.sh 3 19301 8381`。
+
+### Linux 生产环境大页（HugePages）与物理锁页配置（可选）
+
+`PrefaultedBuffer` 在未配置静态大页的开发机/容器上会自动无感回退至透明大页（THP）或普通页预热；在 Linux 生产宿主机上配置以下参数即可激活显式 **2MB `MAP_HUGETLB` 静态大页**与 **100% 物理内存锁定**：
+
+```bash
+# 预留 1024 个 2MB 静态大页（共 2GB）
+sudo sysctl -w vm.nr_hugepages=1024
+
+# 解除进程 mlock 锁定内存上限（或在 systemd 中配置 LimitMEMLOCK=infinity）
+ulimit -l unlimited
+```
 
 ---
 
