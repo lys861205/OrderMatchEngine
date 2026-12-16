@@ -168,6 +168,10 @@ private:
             out_.push(router::ShardEvent{symbolId_, accountId_, OrderBookEvent{e}});
         }
 
+        void onOrderRejected(const OrderRejectedEvent& e) noexcept {
+            out_.push(router::ShardEvent{symbolId_, accountId_, OrderBookEvent{e}});
+        }
+
     private:
         SpscRingBuffer<router::ShardEvent, kOutputRingCapacity>& out_;
         SymbolId symbolId_;
@@ -196,7 +200,7 @@ private:
                 book.submitOrder(cmd.submit, listener);
                 break;
             case router::CommandType::Cancel:
-                book.cancelOrder(cmd.cancelOrderId, listener);
+                book.cancelOrder(cmd.cancelOrderId, cmd.accountId, listener);
                 break;
             case router::CommandType::Modify:
                 book.modifyOrder(cmd.modify, listener);

@@ -22,6 +22,7 @@ struct ClientCommand {
     Price price{0};
     Quantity qty{0};
     TimeInForce tif{TimeInForce::GTC};
+    StpMode stp{StpMode::None};
 };
 
 namespace detail {
@@ -123,6 +124,12 @@ inline std::optional<std::uint64_t> parseUint(std::string_view s, std::size_t& p
                 } else {
                     return std::nullopt;
                 }
+            } else if (key == "stp") {
+                if (val == "none" || val == "NONE") cmd.stp = StpMode::None;
+                else if (val == "cancel_resting" || val == "CANCEL_RESTING") cmd.stp = StpMode::CancelResting;
+                else if (val == "cancel_aggressor" || val == "CANCEL_AGGRESSOR") cmd.stp = StpMode::CancelAggressor;
+                else if (val == "cancel_both" || val == "CANCEL_BOTH") cmd.stp = StpMode::CancelBoth;
+                else return std::nullopt;
             }
         } else {
             auto numOpt = detail::parseUint(json, pos);
@@ -213,6 +220,24 @@ inline std::optional<std::uint64_t> parseUint(std::string_view s, std::size_t& p
     out += std::to_string(e.oldQty);
     out += R"(,"newQty":)";
     out += std::to_string(e.newQty);
+    out += '}';
+    return out;
+}
+
+[[nodiscard]] inline std::string formatRejectedJson(
+    std::string_view symbol, const OrderRejectedEvent& e) {
+    std::string out;
+    out.reserve(160);
+    out += R"({"event":"rejected","symbol":")";
+    out += symbol;
+    out += R"(","sequence":)";
+    out += std::to_string(e.sequence);
+    out += R"(,"orderId":)";
+    out += std::to_string(e.orderId);
+    out += R"(,"op":)";
+    out += std::to_string(static_cast<std::uint32_t>(e.op));
+    out += R"(,"reason":)";
+    out += std::to_string(static_cast<std::uint32_t>(e.reason));
     out += '}';
     return out;
 }

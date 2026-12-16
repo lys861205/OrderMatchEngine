@@ -70,7 +70,8 @@ public:
                 .type = cmd.type,
                 .price = cmd.price,
                 .qty = cmd.qty,
-                .tif = cmd.tif
+                .tif = cmd.tif,
+                .stp = cmd.stp
             });
         }
         if (cmd.op == "cancel") {

@@ -1,4 +1,10 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
+#include "orderbook/flat_hash_map.hpp"
 #include "orderbook/order_book.hpp"
+#include "orderbook/price_ladder.hpp"
 #include "orderbook/ring_buffer.hpp"
 
 #include <atomic>
@@ -7,6 +13,7 @@
 #include <memory>
 #include <random>
 #include <thread>
+#include <unordered_map>
 
 using namespace orderbook;
 
@@ -342,6 +349,9 @@ static void testSpscRingBufferAndListener() {
                 case EventType::OrderModified:
                     seq = ev.modified.sequence;
                     break;
+                case EventType::OrderRejected:
+                    seq = ev.rejected.sequence;
+                    break;
             }
             assert(seq >= lastSeq);
             lastSeq = seq;
@@ -434,6 +444,253 @@ static void testModifyOrder() {
     assert(book.activeOrderCount() == 0);
 }
 
+static void testGetAllOrdersSorting() {
+    OrderBook book;
+    BufferedEventListener listener;
+
+    book.submitOrder({1, 10, Side::Buy, OrderType::Limit, 9900, 10}, listener);
+    book.submitOrder({2, 11, Side::Buy, OrderType::Limit, 10100, 20}, listener);
+    book.submitOrder({3, 12, Side::Buy, OrderType::Limit, 10000, 30}, listener);
+    book.submitOrder({4, 13, Side::Buy, OrderType::Limit, 10100, 25}, listener);
+
+    book.submitOrder({5, 14, Side::Sell, OrderType::Limit, 10500, 50}, listener);
+    book.submitOrder({6, 15, Side::Sell, OrderType::Limit, 10200, 15}, listener);
+    book.submitOrder({7, 16, Side::Sell, OrderType::Limit, 10300, 40}, listener);
+    book.submitOrder({8, 17, Side::Sell, OrderType::Limit, 10200, 35}, listener);
+
+    const auto snap = book.getAllOrders();
+    assert(snap.bids.size() == 4);
+    assert(snap.bids[0].orderId == 2 && snap.bids[0].price == 10100);
+    assert(snap.bids[1].orderId == 4 && snap.bids[1].price == 10100);
+    assert(snap.bids[2].orderId == 3 && snap.bids[2].price == 10000);
+    assert(snap.bids[3].orderId == 1 && snap.bids[3].price == 9900);
+
+    assert(snap.asks.size() == 4);
+    assert(snap.asks[0].orderId == 6 && snap.asks[0].price == 10200);
+    assert(snap.asks[1].orderId == 8 && snap.asks[1].price == 10200);
+    assert(snap.asks[2].orderId == 7 && snap.asks[2].price == 10300);
+    assert(snap.asks[3].orderId == 5 && snap.asks[3].price == 10500);
+}
+
+static void testCacheLineSizesAndFlatHashMap() {
+    static_assert(sizeof(Order) == 64);
+    static_assert(sizeof(Limit) == 64);
+
+    FlatHashMap<OrderId, std::uint64_t> fmap(64);
+    std::unordered_map<OrderId, std::uint64_t> ref;
+
+    // Key 0 (EmptyKey) must never match or insert
+    assert(!fmap.contains(0));
+    assert(!fmap.emplace(0, 123));
+    assert(!fmap.erase(0));
+
+    std::mt19937_64 rng(2026);
+    std::uniform_int_distribution<OrderId> keyDist(1, 4000);
+
+    for (int i = 0; i < 60000; ++i) {
+        const OrderId k = keyDist(rng);
+        if ((i % 3) != 0) {
+            const std::uint64_t v = k * 7 + static_cast<std::uint64_t>(i);
+            const bool r1 = fmap.emplace(k, v);
+            const bool r2 = ref.emplace(k, v).second;
+            assert(r1 == r2);
+        } else {
+            const bool r1 = fmap.erase(k);
+            const bool r2 = (ref.erase(k) > 0);
+            assert(r1 == r2);
+        }
+    }
+
+    assert(fmap.size() == ref.size());
+    for (const auto& [k, v] : ref) {
+        assert(fmap.contains(k));
+        assert(fmap.findVal(k) == v);
+    }
+}
+
+static void testPriceSideLadderBitsetBoundariesAndOutliers() {
+    // Anchor band explicitly at [10000, 10000 + 65536) with tickSize = 1
+    OrderBook book(4096, 1024, PriceLadderConfig{.basePrice = 10000, .tickSize = 1});
+    BufferedEventListener listener;
+
+    // Cross L2 word boundaries (63/64), L1 word boundaries (4095/4096), band edges (0, 65535),
+    // PLUS low outliers (< 10000) and high outlier (>= 75536)
+    const Price askPrices[] = {
+        80000,          // high outlier (>= 75536)
+        10000 + 65535,  // max in-band tick
+        10000 + 4096,   // L1 word 1 start
+        10000 + 4095,   // L1 word 0 end
+        10000 + 64,     // L2 word 1 start
+        10000 + 63,     // L2 word 0 end
+        10000 + 0,      // min in-band tick
+        5000,           // low outlier (< 10000)
+        9000            // second low outlier (< 10000)
+    };
+
+    const std::size_t insertOrder[] = {4, 0, 7, 2, 5, 1, 8, 3, 6};
+    OrderId nextId = 1;
+    for (std::size_t idx : insertOrder) {
+        book.submitOrder({nextId++, 10, Side::Sell, OrderType::Limit, askPrices[idx], 10}, listener);
+    }
+
+    const auto snap = book.getAllOrders();
+    assert(snap.asks.size() == 9);
+    for (std::size_t i = 1; i < snap.asks.size(); ++i) {
+        assert(snap.asks[i - 1].price < snap.asks[i].price);
+    }
+    assert(snap.asks.front().price == 5000);
+    assert(snap.asks.back().price == 80000);
+
+    for (OrderId id = 1; id < nextId; ++id) {
+        assert(book.cancelOrder(id, 10, listener));
+    }
+    assert(book.activeOrderCount() == 0);
+    assert(book.askLevelCount() == 0);
+    assert(!book.bestAsk().has_value());
+}
+
+static void testAccountAuthLimitBandAndRejectEvents() {
+    // Futures/A-share style daily limit board: [9000, 11000], tickSize = 5
+    OrderBook book(1024, 256, PriceLadderConfig{
+        .basePrice = 9000,
+        .tickSize = 5,
+        .lowerLimit = 9000,
+        .upperLimit = 11000
+    });
+    BufferedEventListener listener;
+
+    // Invalid tick alignment (10003 % 5 != 0) and out-of-band limit-up/down prices
+    book.submitOrder({1, 10, Side::Buy, OrderType::Limit, 10003, 10}, listener);
+    book.submitOrder({2, 10, Side::Buy, OrderType::Limit, 8995, 10}, listener);
+    book.submitOrder({3, 10, Side::Sell, OrderType::Limit, 11005, 10}, listener);
+    assert(listener.cancelled.size() == 3);
+    assert(book.activeOrderCount() == 0);
+
+    // Valid order on tick boundary
+    listener.clear();
+    book.submitOrder({10, 100, Side::Buy, OrderType::Limit, 10005, 20}, listener);
+    assert(book.activeOrderCount() == 1);
+
+    // Unauthorized cancel from wrong account (account 999 != 100) -> rejected, order untouched!
+    assert(!book.cancelOrder(10, 999, listener));
+    assert(book.activeOrderCount() == 1);
+    assert(listener.rejected.size() == 1);
+    assert(listener.rejected[0].op == RejectOp::Cancel);
+    assert(listener.rejected[0].reason == RejectReason::UnauthorizedAccount);
+
+    // Cancel non-existent order -> rejected with OrderNotFound
+    assert(!book.cancelOrder(9999, 100, listener));
+    assert(listener.rejected.size() == 2);
+    assert(listener.rejected[1].reason == RejectReason::OrderNotFound);
+
+    // Modify to unaligned tick -> rejected with InvalidTickSize, resting order untouched
+    assert(!book.modifyOrder({10, 100, 10002, 20}, listener));
+    assert(listener.rejected.size() == 3);
+    assert(listener.rejected[2].op == RejectOp::Modify);
+    assert(listener.rejected[2].reason == RejectReason::InvalidTickSize);
+    assert(book.bestBid() == 10005);
+
+    // Authorized cancel succeeds
+    assert(book.cancelOrder(10, 100, listener));
+    assert(book.activeOrderCount() == 0);
+}
+
+static void testPostOnlyModifyPreservesRestingOrderOnCross() {
+    OrderBook book;
+    BufferedEventListener listener;
+
+    book.submitOrder({1, 10, Side::Sell, OrderType::Limit, 10000, 10}, listener);
+    book.submitOrder({2, 20, Side::Buy, OrderType::Limit, 9900, 15, TimeInForce::PostOnly}, listener);
+    listener.clear();
+
+    // Attempt to amend PostOnly bid #2 from 9900 -> 10000 (crosses ask @ 10000):
+    // Must atomically reject and preserve resting PostOnly order #2 at 9900!
+    assert(!book.modifyOrder({2, 20, 10000, 15}, listener));
+    assert(listener.cancelled.empty());
+    assert(listener.trades.empty());
+    assert(listener.rejected.size() == 1);
+    assert(listener.rejected[0].op == RejectOp::Modify);
+    assert(listener.rejected[0].reason == RejectReason::PostOnlyWouldCross);
+    assert(book.bestBid() == 9900);
+    assert(book.bestBidVolume() == 15);
+    assert(book.activeOrderCount() == 2);
+}
+
+static void testSelfTradePreventionModesAndFok() {
+    // 1. CancelResting: self-maker cancelled, taker continues matching counterparty & rests remainder
+    {
+        OrderBook book;
+        BufferedEventListener listener;
+        book.submitOrder({1, 10, Side::Sell, OrderType::Limit, 10000, 10}, listener); // same acct 10
+        book.submitOrder({2, 20, Side::Sell, OrderType::Limit, 10000, 8}, listener);  // counterparty 20
+        listener.clear();
+
+        book.submitOrder({3, 10, Side::Buy, OrderType::Limit, 10000, 12,
+                          TimeInForce::GTC, StpMode::CancelResting}, listener);
+        assert(listener.cancelled.size() == 1);
+        assert(listener.cancelled[0].orderId == 1);
+        assert(listener.cancelled[0].reason == CancelReason::SelfTradePrevention);
+        assert(listener.trades.size() == 1);
+        assert(listener.trades[0].makerOrderId == 2 && listener.trades[0].qty == 8);
+        assert(book.bestBid() == 10000 && book.bestBidVolume() == 4);
+        assert(!book.bestAsk().has_value());
+    }
+
+    // 2. CancelAggressor: resting maker untouched, incoming taker cancelled
+    {
+        OrderBook book;
+        BufferedEventListener listener;
+        book.submitOrder({1, 10, Side::Sell, OrderType::Limit, 10000, 10}, listener);
+        listener.clear();
+
+        book.submitOrder({2, 10, Side::Buy, OrderType::Limit, 10000, 15,
+                          TimeInForce::GTC, StpMode::CancelAggressor}, listener);
+        assert(listener.trades.empty());
+        assert(listener.cancelled.size() == 1);
+        assert(listener.cancelled[0].orderId == 2);
+        assert(listener.cancelled[0].remainingQty == 15);
+        assert(listener.cancelled[0].reason == CancelReason::SelfTradePrevention);
+        assert(book.bestAsk() == 10000 && book.bestAskVolume() == 10);
+        assert(!book.bestBid().has_value());
+    }
+
+    // 3. CancelBoth: both resting maker and incoming taker cancelled
+    {
+        OrderBook book;
+        BufferedEventListener listener;
+        book.submitOrder({1, 10, Side::Sell, OrderType::Limit, 10000, 10}, listener);
+        listener.clear();
+
+        book.submitOrder({2, 10, Side::Buy, OrderType::Limit, 10000, 15,
+                          TimeInForce::GTC, StpMode::CancelBoth}, listener);
+        assert(listener.trades.empty());
+        assert(listener.cancelled.size() == 2);
+        assert(listener.cancelled[0].orderId == 1 &&
+               listener.cancelled[0].reason == CancelReason::SelfTradePrevention);
+        assert(listener.cancelled[1].orderId == 2 &&
+               listener.cancelled[1].reason == CancelReason::SelfTradePrevention);
+        assert(book.activeOrderCount() == 0);
+    }
+
+    // 4. FOK + STP: self-liquidity cannot count toward FOK full-fill requirement
+    {
+        OrderBook book;
+        BufferedEventListener listener;
+        book.submitOrder({1, 20, Side::Sell, OrderType::Limit, 10000, 10}, listener); // counterparty
+        book.submitOrder({2, 10, Side::Sell, OrderType::Limit, 10000, 10}, listener); // self
+        listener.clear();
+
+        book.submitOrder({3, 10, Side::Buy, OrderType::Limit, 10000, 15,
+                          TimeInForce::FOK, StpMode::CancelResting}, listener);
+        assert(listener.trades.empty());
+        assert(listener.cancelled.size() == 1);
+        assert(listener.cancelled[0].orderId == 3);
+        assert(listener.cancelled[0].reason == CancelReason::FillOrKillNotFilled);
+        assert(book.activeOrderCount() == 2);
+        assert(book.bestAskVolume() == 20);
+    }
+}
+
 int main() {
     testLimitRestingAndL2Depth();
     testPriceTimePriority();
@@ -448,6 +705,12 @@ int main() {
     testPostOnly();
     testSpscRingBufferAndListener();
     testModifyOrder();
+    testGetAllOrdersSorting();
+    testCacheLineSizesAndFlatHashMap();
+    testPriceSideLadderBitsetBoundariesAndOutliers();
+    testAccountAuthLimitBandAndRejectEvents();
+    testPostOnlyModifyPreservesRestingOrderOnCross();
+    testSelfTradePreventionModesAndFok();
 
     std::cout << "All OrderBook unit tests passed!\n";
     return 0;

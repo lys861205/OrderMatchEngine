@@ -13,7 +13,8 @@ enum class EventType : std::uint8_t {
     OrderAccepted = 0,
     Trade = 1,
     OrderCancelled = 2,
-    OrderModified = 3
+    OrderModified = 3,
+    OrderRejected = 4
 };
 
 /**
@@ -26,6 +27,7 @@ struct alignas(64) OrderBookEvent {
         TradeEvent trade;
         OrderCancelledEvent cancelled;
         OrderModifiedEvent modified;
+        OrderRejectedEvent rejected;
     };
 
     OrderBookEvent() noexcept : type(EventType::OrderAccepted), accepted{} {}
@@ -37,6 +39,8 @@ struct alignas(64) OrderBookEvent {
         : type(EventType::OrderCancelled), cancelled(e) {}
     explicit OrderBookEvent(const OrderModifiedEvent& e) noexcept
         : type(EventType::OrderModified), modified(e) {}
+    explicit OrderBookEvent(const OrderRejectedEvent& e) noexcept
+        : type(EventType::OrderRejected), rejected(e) {}
 };
 
 static_assert(std::is_trivially_copyable_v<OrderBookEvent>,
@@ -64,6 +68,10 @@ public:
     }
 
     void onOrderModified(const OrderModifiedEvent& e) noexcept {
+        ring_.push(OrderBookEvent{e});
+    }
+
+    void onOrderRejected(const OrderRejectedEvent& e) noexcept {
         ring_.push(OrderBookEvent{e});
     }
 

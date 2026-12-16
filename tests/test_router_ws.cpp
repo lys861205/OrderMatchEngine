@@ -226,6 +226,12 @@ static void testWebSocketEndToEndMakerTakerNotification() {
     CHECK(makerMod.find(R"("event":"modified")") != std::string::npos);
     CHECK(makerMod.find(R"("newQty":3)") != std::string::npos);
 
+    // 3.5. Taker (accountId=20) attempts unauthorized cancel of Maker's order 101 -> rejected!
+    CHECK(taker.sendText(R"({"op":"cancel","orderId":101,"accountId":20})"));
+    const std::string takerReject = taker.recvText();
+    CHECK(takerReject.find(R"("event":"rejected")") != std::string::npos);
+    CHECK(router.activeRouteCount() == 1);
+
     // 4. Maker cancels order 101
     CHECK(maker.sendText(R"({"op":"cancel","orderId":101,"accountId":10})"));
     const std::string makerCancel = maker.recvText();

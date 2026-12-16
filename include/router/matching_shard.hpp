@@ -121,6 +121,10 @@ private:
             out_.push(ShardEvent{symbolId_, accountId_, OrderBookEvent{e}});
         }
 
+        void onOrderRejected(const OrderRejectedEvent& e) noexcept {
+            out_.push(ShardEvent{symbolId_, accountId_, OrderBookEvent{e}});
+        }
+
     private:
         SpscRingBuffer<ShardEvent, kRingCapacity>& out_;
         SymbolId symbolId_;
@@ -151,7 +155,7 @@ private:
                 book.submitOrder(cmd.submit, listener);
                 break;
             case CommandType::Cancel:
-                book.cancelOrder(cmd.cancelOrderId, listener);
+                book.cancelOrder(cmd.cancelOrderId, cmd.accountId, listener);
                 break;
             case CommandType::Modify:
                 book.modifyOrder(cmd.modify, listener);

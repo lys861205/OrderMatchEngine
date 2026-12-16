@@ -497,6 +497,9 @@ private:
                 case EventType::OrderModified:
                     sendToAccount(se.accountId, formatModifiedJson(symbol, ev.modified));
                     break;
+                case EventType::OrderRejected:
+                    sendToAccount(se.accountId, formatRejectedJson(symbol, ev.rejected));
+                    break;
             }
         });
     }

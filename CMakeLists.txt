@@ -38,6 +38,10 @@ add_executable(ordermatch_gateway src/gateway_main.cpp)
 target_link_libraries(ordermatch_gateway PRIVATE orderbook_core)
 
 add_executable(ordermatch_raft_node src/raft_node_main.cpp)
+target_include_directories(ordermatch_raft_node SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/NuRaft/include
+    ${ASIO_INCLUDE_DIR}
+)
 target_link_libraries(ordermatch_raft_node PRIVATE orderbook_core NuRaft::static_lib)
 target_compile_definitions(ordermatch_raft_node PRIVATE ASIO_STANDALONE)
 
@@ -45,6 +49,10 @@ add_executable(router_ws_tests tests/test_router_ws.cpp)
 target_link_libraries(router_ws_tests PRIVATE orderbook_core)
 
 add_executable(nuraft_cluster_tests tests/test_nuraft_cluster.cpp)
+target_include_directories(nuraft_cluster_tests SYSTEM PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/NuRaft/include
+    ${ASIO_INCLUDE_DIR}
+)
 target_link_libraries(nuraft_cluster_tests PRIVATE orderbook_core NuRaft::static_lib)
 target_compile_definitions(nuraft_cluster_tests PRIVATE ASIO_STANDALONE)
 

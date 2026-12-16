@@ -70,6 +70,45 @@ int main() {
         }
     }
 
+    // Warmup pass (pre-warms instruction cache & branch predictor)
+    {
+        OrderBook warmupBook(1 << 16, 4096);
+        NoOpListener warmListener;
+        const std::size_t warmOps = std::min<std::size_t>(kNumOps, 50'000);
+        for (std::size_t i = 0; i < warmOps; ++i) {
+            const auto& op = ops[i];
+            if (op.kind == OpKind::Cancel) {
+                warmupBook.cancelOrder(op.cancelId, warmListener);
+            } else {
+                warmupBook.submitOrder(op.req, warmListener);
+            }
+        }
+    }
+
+    // Pass 1: Pure uninstrumented throughput (no per-op clock overhead)
+    double rawElapsedSec = 0.0;
+    std::size_t rawRemaining = 0;
+    {
+        OrderBook rawBook(1 << 19, 16384);
+        NoOpListener rawListener;
+        const auto rawStart = std::chrono::steady_clock::now();
+        for (const auto& op : ops) {
+            switch (op.kind) {
+                case OpKind::SubmitLimit:
+                case OpKind::SubmitMarket:
+                    rawBook.submitOrder(op.req, rawListener);
+                    break;
+                case OpKind::Cancel:
+                    rawBook.cancelOrder(op.cancelId, rawListener);
+                    break;
+            }
+        }
+        const auto rawEnd = std::chrono::steady_clock::now();
+        rawElapsedSec = std::chrono::duration<double>(rawEnd - rawStart).count();
+        rawRemaining = rawBook.activeOrderCount();
+    }
+
+    // Pass 2: Per-operation latency distribution
     OrderBook book(1 << 19, 16384);
     NoOpListener listener;
     std::vector<std::uint64_t> latenciesNs;
@@ -96,6 +135,8 @@ int main() {
 
     const double elapsedSec = std::chrono::duration<double>(totalEnd - totalStart).count();
     const double throughput = static_cast<double>(kNumOps) / elapsedSec;
+    const double rawThroughput = static_cast<double>(kNumOps) / rawElapsedSec;
+    const double rawAvgNs = (rawElapsedSec * 1e9) / static_cast<double>(kNumOps);
 
     std::sort(latenciesNs.begin(), latenciesNs.end());
     auto pct = [&](double p) -> std::uint64_t {
@@ -105,13 +146,14 @@ int main() {
 
     std::cout << std::fixed << std::setprecision(2);
     std::cout << "=== OrderBook Benchmark (" << kNumOps << " ops) ===\n";
-    std::cout << "Total time : " << elapsedSec << " s\n";
-    std::cout << "Throughput : " << (throughput / 1e6) << " M ops/sec\n";
-    std::cout << "Latency p50: " << pct(0.50) << " ns\n";
-    std::cout << "Latency p95: " << pct(0.95) << " ns\n";
-    std::cout << "Latency p99: " << pct(0.99) << " ns\n";
-    std::cout << "Latency p99.9: " << pct(0.999) << " ns\n";
-    std::cout << "Active orders remaining: " << book.activeOrderCount() << "\n";
+    std::cout << "Raw time (no timer) : " << rawElapsedSec << " s\n";
+    std::cout << "Raw throughput      : " << (rawThroughput / 1e6) << " M ops/sec (" << rawAvgNs << " ns/op avg)\n";
+    std::cout << "Instrumented time   : " << elapsedSec << " s (" << (throughput / 1e6) << " M ops/sec)\n";
+    std::cout << "Latency p50         : " << pct(0.50) << " ns\n";
+    std::cout << "Latency p95         : " << pct(0.95) << " ns\n";
+    std::cout << "Latency p99         : " << pct(0.99) << " ns\n";
+    std::cout << "Latency p99.9       : " << pct(0.999) << " ns\n";
+    std::cout << "Active orders remaining: " << book.activeOrderCount() << " (verified=" << rawRemaining << ")\n";
 
     return 0;
 }
