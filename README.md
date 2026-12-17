@@ -27,8 +27,8 @@
   - [`RouterSequencer`](include/router/router_sequencer.hpp) 按 `Symbol` 路由到多个支持 CPU 核心亲和性绑定（[`cpu_affinity.hpp`](include/common/cpu_affinity.hpp)）的 [`MatchingShard`](include/router/matching_shard.hpp)，通过缓存行隔离的 [`SpscRingBuffer`](include/common/ring_buffer.hpp) 无锁投递与终态路由自动清理。
 - **NuRaft 共识集群（高可用热备 & 自动选主）**：
   - 集成 eBay **NuRaft** + 独立 **Asio**（以 Git Submodule 管理于 `third_party/`），通过 [`OrderBookStateMachine`](include/consensus/orderbook_state_machine.hpp) 实现 Leader 对外吐事件、Follower 静默同步热备盘口、Leader 宕机后亚秒级自动选主接管。
-- **零依赖原生 WebSocket 网关 & 测试控制台**：
-  - [`WsGatewayT`](include/router/ws_gateway.hpp) 基于 POSIX 非阻塞套接字 + 内置 SHA-1/Base64 实现标准 RFC 6455 WebSocket 服务端，精准将成交、状态与拒单事件推送给对应的 Maker 和 Taker 客户端，并提供浏览器测试台 [`web/index.html`](web/index.html)。
+- **高性能 WebSocket 网关（uWebSockets + nlohmann/json）& 测试控制台**：
+  - [`WsGatewayT`](include/router/ws_gateway.hpp) 基于 **uWebSockets**（`uSockets` `kqueue`/`epoll` 事件循环）与 **nlohmann/json**（[`json_codec.hpp`](include/router/json_codec.hpp)）实现低延迟 WebSocket 服务端，精准将成交、状态与拒单事件推送给对应的 Maker 和 Taker 客户端，并提供浏览器测试台 [`web/index.html`](web/index.html)。
 
 ---
 
@@ -54,10 +54,10 @@ OrderMatch/
 │   │   ├── ring_buffer.hpp           # 64B 对齐 OrderBookEvent & RingBufferListener
 │   │   └── types.hpp                 # 兼容转发至 common/types.hpp
 │   ├── router/                       # 独立路由定序与 WebSocket 网关模块
-│   │   ├── json_codec.hpp            # 零依赖轻量 JSON 请求解析 & 事件序列化
+│   │   ├── json_codec.hpp            # 基于 nlohmann/json 的请求解析 & 事件序列化
 │   │   ├── matching_shard.hpp        # 单线程撮合分片（托管多 Symbol OrderBook）
 │   │   ├── router_sequencer.hpp      # 按 Symbol 路由 + 单调 SequenceId 定序 + 终态路由清理
-│   │   └── ws_gateway.hpp            # 零依赖 POSIX + RFC 6455 WebSocket 服务端模板
+│   │   └── ws_gateway.hpp            # 基于 uWebSockets 的高性能 WebSocket 服务端模板
 │   └── consensus/                    # NuRaft 共识集群模块
 │       ├── orderbook_state_machine.hpp # NuRaft 状态机（Leader 吐事件 / Follower 静默热备）
 │       ├── raft_state_mgr.hpp        # 集群配置与内存日志存储（InMemoryLogStore）
@@ -77,7 +77,7 @@ OrderMatch/
 │   └── bench_order_book.cpp          # 100 万次混合操作纯引擎吞吐量与逐笔延迟分位基准测试
 ├── web/
 │   └── index.html                    # 单账户 WebSocket 前端测试控制台
-└── third_party/                      # Git Submodules (NuRaft, asio)
+└── third_party/                      # Git Submodules (NuRaft, asio, json, uWebSockets)
 ```
 
 ---
